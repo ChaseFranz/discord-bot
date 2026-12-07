@@ -45,6 +45,7 @@ export function buildRoutes(config: AppConfig): Record<'text' | 'voice', Assista
     text: {
       model: config.claude.chat.model,
       effort: config.claude.chat.effort,
+      thinking: config.claude.chat.thinking,
       maxTokens: 16_000,
       timeoutMs: 5 * 60_000,
       webSearchMaxUses: search ? 5 : undefined,
@@ -52,6 +53,7 @@ export function buildRoutes(config: AppConfig): Record<'text' | 'voice', Assista
     voice: {
       model: config.claude.voice.model,
       effort: config.claude.voice.effort,
+      thinking: config.claude.voice.thinking,
       maxTokens: 8_000,
       timeoutMs: 60_000,
       webSearchMaxUses: search ? 2 : undefined,

@@ -43,6 +43,8 @@ export interface MessagesApi {
 export interface AssistantRoute {
   model: string;
   effort: Effort;
+  /** Adaptive thinking when true; when false the model answers without thinking first (sooner, but less considered). */
+  thinking: boolean;
   maxTokens: number;
   timeoutMs: number;
   /** Max web searches per turn; undefined disables web search on this route. */
@@ -581,7 +583,7 @@ export class Assistant {
       system: lane.system,
       messages,
       tools: lane.tools,
-      thinking: { type: 'adaptive' as const },
+      thinking: route.thinking ? { type: 'adaptive' as const } : { type: 'disabled' as const },
       output_config: { effort: route.effort },
       ...(autoCache ? { cache_control: { type: 'ephemeral' as const } } : {}),
       ...(fallbacks ? { betas: [SERVER_FALLBACK_BETA], fallbacks: 'default' as const } : {}),
