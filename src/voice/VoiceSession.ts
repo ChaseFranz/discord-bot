@@ -10,6 +10,7 @@ import {
   type AudioPlayer,
   type AudioPlayerState,
   type AudioResource,
+  type PlayerSubscription,
   type VoiceConnection,
   type VoiceConnectionState,
 } from '@discordjs/voice';
@@ -27,6 +28,7 @@ import { captureUtterance, type CaptureOptions, type CapturedUtterance } from '.
 import { openReplySpeech, type ReplySpeech } from './ReplySpeech.js';
 import { SpeechQueue } from './SpeechQueue.js';
 import { musicResource } from './musicAudio.js';
+import { AudioMixer, feedPlayer } from './AudioMixer.js';
 
 export interface VoiceSessionDeps {
   logger: Logger;
@@ -43,6 +45,11 @@ export interface VoiceSessionDeps {
   meter: UsageMeter;
   /** How loud songs are made, in LUFS, to sit level with the voice (see musicResource); undefined plays them as they come. */
   musicLoudness?: number;
+  /**
+   * How much quieter music gets, in dB, while the assistant is listening to a request or answering
+   * it (see AudioMixer); undefined pauses the music instead.
+   */
+  musicDucking?: number;
 }
 
 /** Audio ready to play, or to throw away if it was cancelled while being prepared. */
@@ -96,6 +103,9 @@ export class VoiceSession {
   private readonly musicPlayer: AudioPlayer;
   private readonly speechPlayer: AudioPlayer;
   private readonly arbiter: MusicArbiter;
+  /** Where both players send their audio, to be played together (music turned down) or one at a time. */
+  private readonly mixer: AudioMixer;
+  private readonly playerFeeds: PlayerSubscription[];
 
   /** Transcript session id while listening, undefined otherwise. */
   transcriptSessionId: number | undefined;
@@ -126,7 +136,9 @@ export class VoiceSession {
     this.speechPlayer = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause, maxMissedFrames: SPEECH_MAX_MISSED_FRAMES } });
     this.musicPlayer.on('error', (error) => deps.logger.warn(`Music player error: ${describeError(error)}`));
     this.speechPlayer.on('error', (error) => deps.logger.warn(`Speech player error: ${describeError(error)}`));
-    this.arbiter = new MusicArbiter(pausable(this.musicPlayer));
+    this.mixer = new AudioMixer(connection, { duckDb: deps.musicDucking ?? 0, bitrate: () => channelBitrate(this.currentChannel) });
+    this.playerFeeds = [feedPlayer(this.musicPlayer, this.mixer.music), feedPlayer(this.speechPlayer, this.mixer.speech)];
+    this.arbiter = new MusicArbiter(pausable(this.musicPlayer), deps.musicDucking === undefined ? undefined : this.mixer);
     this.speech = new SpeechQueue<PreparedAudio>(
       {
         play: (audio) => this.playSpeech(audio),
@@ -138,7 +150,6 @@ export class VoiceSession {
       { started: () => this.beginSpeech(), idle: () => this.endSpeech() },
       deps.logger,
     );
-    connection.subscribe(this.musicPlayer);
     connection.on('stateChange', (oldState, newState) => void this.onConnectionStateChange(oldState, newState));
     connection.on('error', (error) => deps.logger.warn(`Voice connection error: ${describeError(error)}`));
     this.music = this.createMusicOutput();
@@ -246,6 +257,7 @@ export class VoiceSession {
     this.speech.stopAll();
     this.musicPlayer.stop(true);
     this.speechPlayer.stop(true);
+    for (const feed of this.playerFeeds) feed.unsubscribe();
     for (const reply of [...this.streamedReplies]) reply.cancel();
     for (const listener of this.destroyedListeners.splice(0)) {
       try {
@@ -447,14 +459,12 @@ export class VoiceSession {
     if (this.speechActive) return;
     this.speechActive = true;
     this.arbiter.speechStarted();
-    this.connection.subscribe(this.speechPlayer);
   }
 
   private endSpeech(): void {
     if (!this.speechActive) return;
     this.speechActive = false;
     if (this.destroyed) return;
-    this.connection.subscribe(this.musicPlayer);
     this.arbiter.speechEnded();
   }
 

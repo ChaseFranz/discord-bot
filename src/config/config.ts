@@ -20,6 +20,13 @@ export type BargeIn = (typeof BARGE_IN)[number];
  */
 export const DEFAULT_MUSIC_LOUDNESS = -22;
 
+/**
+ * How much quieter music gets while Nimbus listens to a request and answers it, by default, in dB:
+ * with songs as loud as the voice (DEFAULT_MUSIC_LOUDNESS), the voice is then well clear of them,
+ * and the music still there underneath.
+ */
+export const DEFAULT_MUSIC_DUCKING = 12;
+
 /** Who fetches music from YouTube: the bot itself, or a helper on someone's own computer. */
 export const MUSIC_SOURCES = ['direct', 'helpers'] as const;
 export type MusicSource = (typeof MUSIC_SOURCES)[number];
@@ -73,6 +80,8 @@ const envSchema = z.object({
   MUSIC_ENABLED: z.stringbool().default(true),
   // A loudness in LUFS (-40 to -5), or off. See config.music.loudness.
   MUSIC_LOUDNESS: z.union([z.literal('off'), z.coerce.number().min(-40).max(-5)]).default(DEFAULT_MUSIC_LOUDNESS),
+  // How much quieter music gets while Nimbus listens or answers, in dB (3 to 40), or off (paused). See config.music.ducking.
+  MUSIC_DUCKING: z.union([z.literal('off'), z.coerce.number().min(3).max(40)]).default(DEFAULT_MUSIC_DUCKING),
   MUSIC_SOURCE: z.enum(MUSIC_SOURCES).default('direct'),
   YT_DLP_PATH: z.string().min(1).default('yt-dlp'),
   MUSIC_HELPER_API_URL: z.url().optional(),
@@ -162,6 +171,11 @@ export interface AppConfig {
      * DEFAULT_MUSIC_LOUDNESS); undefined plays them as loud as they come.
      */
     loudness: number | undefined;
+    /**
+     * How much quieter music gets, in dB, while Nimbus is listening to a request (from the moment
+     * it hears its name) and answering it; undefined pauses the music instead.
+     */
+    ducking: number | undefined;
   };
   assistant: {
     name: string;
@@ -284,6 +298,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
             }
           : undefined,
       loudness: e.MUSIC_LOUDNESS === 'off' ? undefined : e.MUSIC_LOUDNESS,
+      ducking: e.MUSIC_DUCKING === 'off' ? undefined : e.MUSIC_DUCKING,
     },
     assistant: {
       name: e.ASSISTANT_NAME,
