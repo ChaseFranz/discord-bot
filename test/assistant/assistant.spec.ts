@@ -89,8 +89,8 @@ const routes: Record<'text' | 'voice', AssistantRoute> = {
 
 const scope = { guildId: 'g1', userId: 'alice' };
 
-const ALICE: CallAsker = { id: 'alice', name: 'Alice', said: 'Nimbus, thoughts?' };
-const SAM: CallAsker = { id: 'sam', name: 'Sam', said: 'Nimbus, and for me?' };
+const ALICE: CallAsker = { id: 'alice', name: 'Alice', said: 'Nimbus, thoughts?', askedAt: 1_000 };
+const SAM: CallAsker = { id: 'sam', name: 'Sam', said: 'Nimbus, and for me?', askedAt: 2_000 };
 
 /** Something said in a call at 19:00:00 UTC plus `seconds`. */
 function line(speakerId: string, speakerName: string, text: string, address: LineAddress = 'named', seconds = 0): CallLine {
@@ -334,7 +334,7 @@ describe('Assistant', () => {
     await assistant.respond({ scope, userDisplayName: 'Alice', text: 'news?' });
     const call = new CallConversation('UTC');
     call.hear(line('bob', 'Bob', 'Nimbus, news?'));
-    await assistant.respondInCall(callTurn(call, [{ id: 'bob', name: 'Bob', said: 'Nimbus, news?' }]));
+    await assistant.respondInCall(callTurn(call, [{ id: 'bob', name: 'Bob', said: 'Nimbus, news?', askedAt: 1_000 }]));
 
     const [text, voice] = fake.requests as [Params, Params];
     const textSystem = (text.system as Array<{ text: string }>)[0]!.text;
@@ -690,11 +690,12 @@ describe('Assistant', () => {
       const acted: string[] = [];
       await makeAssistant().respondInCall(callTurn(call, [ALICE, SAM], { onToolCall: (name) => acted.push(name) }));
 
-      // Each ran for the right person, without requester_id in its own input. The fourth never ran.
-      expect(toolCalls.map((c) => [c.input, c.context.userId, c.context.userDisplayName])).toEqual([
-        [{ query: 'for alice' }, 'alice', 'Alice'],
-        [{ query: 'for the last to speak' }, 'sam', 'Sam'],
-        [{ query: 'by name' }, 'alice', 'Alice'],
+      // Each ran for the right person, without requester_id in its own input, as of when that person
+      // started asking. The fourth never ran.
+      expect(toolCalls.map((c) => [c.input, c.context.userId, c.context.userDisplayName, c.context.requestedAt])).toEqual([
+        [{ query: 'for alice' }, 'alice', 'Alice', ALICE.askedAt],
+        [{ query: 'for the last to speak' }, 'sam', 'Sam', SAM.askedAt],
+        [{ query: 'by name' }, 'alice', 'Alice', ALICE.askedAt],
       ]);
       expect(toolCalls[0]!.context).toMatchObject({ guildId: 'g1', modality: 'voice', voiceChannelId: 'vc', textChannelId: 'vc' });
       expect(acted).toEqual(['lookup', 'lookup', 'lookup']);

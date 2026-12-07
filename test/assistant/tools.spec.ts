@@ -14,6 +14,7 @@ const context = (overrides: Partial<ToolContext> = {}): ToolContext => ({
   userId: 'u',
   userDisplayName: 'Alice',
   modality: 'voice',
+  requestedAt: 0,
   voiceChannelId: 'vc',
   textChannelId: 'vc',
   signals: { silenceRequested: false, stopRequested: false, leaveRequested: false },
@@ -102,6 +103,54 @@ describe('music and voice tools', () => {
       expect(result).toEqual({ content: expect.stringContaining('Music is turned off for now.'), isError: true });
     }
     expect(played).toBe(false);
+  });
+
+  it('skips a song once for several people asking at once, and tells the model why the second skipped nothing', async () => {
+    let playing = 'idle' as 'idle' | 'playing';
+    let idle: () => void = () => undefined;
+    const player: MusicOutput = {
+      get state() {
+        return playing;
+      },
+      play: () => void (playing = 'playing'),
+      stop: () => {
+        playing = 'idle';
+        idle();
+      },
+      pause: () => false,
+      resume: () => false,
+      onIdle: (listener) => ((idle = listener), () => undefined),
+      onError: () => () => undefined,
+    };
+    let now = 1_000_000;
+    const songs = new MusicService(
+      { ensureOutput: async () => player, queueFinished: () => undefined },
+      { resolve: async (q) => ({ title: q, url: `https://yt/${q}` }), open: async () => Readable.from(['x']) },
+      silentLogger(),
+      () => now,
+    );
+    const music = createMusicToolProvider(songs);
+    for (const song of ['jazz', 'blues', 'funk', 'soul']) await music.callTool('play_music', { query: song }, context({ requestedAt: now }));
+    now += 60_000;
+    const asked = now;
+    now += 3_000;
+    expect(await music.callTool('skip_track', {}, context({ requestedAt: asked }))).toEqual({ content: 'Skipped "jazz".' });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await music.callTool('skip_track', {}, context({ requestedAt: asked + 400, userDisplayName: 'Bob' }))).toEqual({
+      content:
+        'Nothing more was skipped: "jazz", the song Bob meant, was already skipped (Alice asked for that too), and "blues" only started ' +
+        'after they asked. Tell them it\'s done; if they want "blues" skipped too, they can ask again.',
+    });
+    // "Skip the next two", asked once blues has been heard.
+    now += 30_000;
+    expect(await music.callTool('skip_track', { songs: 2 }, context({ requestedAt: now }))).toEqual({ content: 'Skipped "blues" and the next 1 ("funk").' });
+    // Two people asking to play the same song at once.
+    const [first, second] = await Promise.all([
+      music.callTool('play_music', { query: 'gospel' }, context({ requestedAt: now - 1_000 })),
+      music.callTool('play_music', { query: 'gospel' }, context({ requestedAt: now - 800, userDisplayName: 'Bob' })),
+    ]);
+    expect(first).toEqual({ content: 'Added "gospel" to the queue at position 1.' });
+    expect(second).toEqual({ content: '"gospel" was already added to the queue at position 1 (Alice asked for it at the same time), so it wasn\'t added twice.' });
   });
 
   it('returns expected failures as tool errors', async () => {

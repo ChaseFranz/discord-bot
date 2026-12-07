@@ -27,6 +27,8 @@ export interface CommandContext {
   readonly userTag: string;
   /** How the person appears in the server. */
   readonly displayName: string;
+  /** When they sent the command (from its id), so it can act on what was going on then. */
+  readonly requestedAt: number;
   readonly channelId: string;
   readonly channelName: string | undefined;
   /** A string option, or null when it wasn't given. */

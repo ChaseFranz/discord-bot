@@ -108,7 +108,7 @@ describe('VoiceConversationService', () => {
   let db: SqliteDatabase;
   let transcripts: SqliteTranscriptRepository;
   /** Every turn sent to the assistant: who it was for, what it was shown last, and whether it was aborted. */
-  let turns: Array<{ askers: string[]; saw: string; signal: AbortSignal | undefined }>;
+  let turns: Array<{ askers: string[]; askedAt: number[]; saw: string; signal: AbortSignal | undefined }>;
   let scripts: Script[];
   /** Order of what the session and assistant were asked to do, outside of audio (see sink.events for that). */
   let events: string[];
@@ -188,6 +188,7 @@ describe('VoiceConversationService', () => {
           const last = request.conversation.messages(mark).at(-1)!;
           turns.push({
             askers: request.askers.map((asker) => `${asker.name}: ${asker.said}`),
+            askedAt: request.askers.map((asker) => asker.askedAt),
             saw: (last.content as Array<{ text?: string }>).map((block) => block.text ?? '').join('\n'),
             signal: request.signal,
           });
@@ -277,6 +278,7 @@ describe('VoiceConversationService', () => {
       expect(turns).toEqual([
         {
           askers: ['Alice: Nimbus, what should we eat?'],
+          askedAt: [expect.any(Number)],
           saw: '<call_lines>\n[19:00:01] Sam: pizza tonight?\n[19:00:03] Alice (to you): Nimbus, what should we eat?\n</call_lines>',
           signal: expect.anything(),
         },
@@ -491,6 +493,8 @@ describe('VoiceConversationService', () => {
       expect(turns).toHaveLength(2);
       expect(turns[0]!.signal!.aborted).toBe(true);
       expect(turns[1]!.askers).toEqual(['Alice: Nimbus, the capital of France?', 'Sam: Nimbus, and of Spain?']);
+      // Each as of when they started asking (what they asked is judged by what was going on then).
+      expect(turns[1]!.askedAt).toEqual([turns[0]!.askedAt[0], turns[0]!.askedAt[0]! + 300]);
       expect(turns[1]!.saw).toContain('Alice (to you): Nimbus, the capital of France?');
       expect(turns[1]!.saw).toContain('Sam (to you): Nimbus, and of Spain?');
       expect(played()).toEqual(['Alice, Paris.']);
@@ -509,6 +513,8 @@ describe('VoiceConversationService', () => {
       expect(turns).toHaveLength(2);
       expect(turns[0]!.signal!.aborted).toBe(true);
       expect(turns[1]!.askers).toEqual(["Alice: Nimbus, what's the weather in Chicago tomorrow"]);
+      // From when she started, not from when she carried on.
+      expect(turns[1]!.askedAt).toEqual(turns[0]!.askedAt);
       expect(turns[1]!.saw).toContain('Alice (to you, carrying on): in Chicago tomorrow');
       expect(played()).toEqual(['Sunny in Chicago tomorrow.']);
       // Nothing was held up for it: no pause or resume ever reached the speaker.

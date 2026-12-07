@@ -119,6 +119,8 @@ export interface CallAsker {
   name: string;
   /** What they said to the assistant this turn (kept with the reply in their own typed thread). */
   said: string;
+  /** When they started saying it. Tools act on what was going on then (see ToolContext.requestedAt). */
+  askedAt: number;
 }
 
 /** One turn of the assistant in a voice call. */
@@ -315,6 +317,7 @@ export class Assistant {
       modality: 'text',
       voiceChannelId: request.userVoiceChannelId,
       textChannelId: request.textChannelId,
+      requestedAt: this.deps.clock(),
       signals,
     };
     const { output, outcome, servedBy } = await this.runLoop({
@@ -461,6 +464,7 @@ export class Assistant {
         modality: 'voice',
         voiceChannelId: request.channelId,
         textChannelId: request.channelId,
+        requestedAt: asker.askedAt,
         signals,
       },
     };

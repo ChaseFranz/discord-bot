@@ -77,6 +77,7 @@ export function httpCommandContext(
     userId: user.id,
     userTag: tagOf(user),
     displayName: interaction.member.nick ?? user.global_name ?? user.username,
+    requestedAt: snowflakeTime(interaction.id),
     channelId: interaction.channel?.id ?? interaction.channel_id ?? '',
     channelName: interaction.channel && 'name' in interaction.channel ? (interaction.channel.name ?? undefined) : undefined,
     string: (name) => {
@@ -190,4 +191,12 @@ export class RestMessenger implements ReminderMessenger {
     const dm = (await this.rest.post(Routes.userChannels(), { recipient_id: userId })) as { id: string };
     await this.rest.post(Routes.channelMessages(dm.id), { content, ...NO_PINGS });
   }
+}
+
+/**
+ * When a Discord id (a snowflake) was made: milliseconds since Discord's epoch, 2015-01-01, in its
+ * top 42 bits. An id that isn't one (there shouldn't be any) counts as made now.
+ */
+export function snowflakeTime(id: string): number {
+  return /^\d{1,20}$/.test(id) ? Number(BigInt(id) >> 22n) + 1_420_070_400_000 : Date.now();
 }

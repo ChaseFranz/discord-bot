@@ -9,7 +9,7 @@ import { silentLogger } from '../helpers.js';
 
 function context(replies: Reply[]): CommandContext {
   return {
-    commandName: 'play', guildId: 'g', userId: 'u', userTag: 'alice', displayName: 'Alice', channelId: 'c', channelName: 'general',
+    commandName: 'play', guildId: 'g', userId: 'u', userTag: 'alice', displayName: 'Alice', requestedAt: 0, channelId: 'c', channelName: 'general',
     string: () => 'jelly fish jam',
     editReply: async (reply) => void replies.push(reply),
     followUp: async (reply) => void replies.push(reply),

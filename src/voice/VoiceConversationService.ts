@@ -67,6 +67,8 @@ interface Asker {
   name: string;
   /** What they said to it, oldest first. */
   said: string[];
+  /** When they started saying it (their first line): what they asked for is judged by what was going on then. */
+  askedAt: number;
   /** When they stopped talking and when the transcript of that was ready (their latest line). */
   spokeUntil: number;
   transcribedAt: number;
@@ -234,7 +236,7 @@ export class VoiceConversationService implements CallListener {
       state.conversation.hear(line);
       this.accept(
         state,
-        { id: userId, name: speakerName, said: [utterance.text], spokeUntil: utterance.lastAudioAt, transcribedAt: utterance.endedAt },
+        { id: userId, name: speakerName, said: [utterance.text], askedAt: utterance.startedAt, spokeUntil: utterance.lastAudioAt, transcribedAt: utterance.endedAt },
         named,
         early !== undefined,
       );
@@ -594,7 +596,7 @@ export class VoiceConversationService implements CallListener {
       answer = await deps.assistant.respondInCall({
         guildId: session.guildId,
         conversation: state.conversation,
-        askers: [...turn.askers.values()].map((asker) => ({ id: asker.id, name: asker.name, said: asker.said.join(' ') })),
+        askers: [...turn.askers.values()].map((asker) => ({ id: asker.id, name: asker.name, said: asker.said.join(' '), askedAt: asker.askedAt })),
         channelId: session.channelId,
         channelName: session.channel.name,
         peoplePresent: session.presentMembers(),
@@ -847,7 +849,7 @@ function merge(waiting: Map<string, Asker>, asker: Asker): void {
   }
   // Moved to the end: the person who spoke last is the one tools act for by default.
   waiting.delete(asker.id);
-  waiting.set(asker.id, { ...asker, said: [...existing.said, ...asker.said] });
+  waiting.set(asker.id, { ...asker, said: [...existing.said, ...asker.said], askedAt: Math.min(existing.askedAt, asker.askedAt) });
 }
 
 /** `earlier` askers followed by `later` ones, as one waiting list. */
