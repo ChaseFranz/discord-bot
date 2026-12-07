@@ -191,6 +191,7 @@ These can be tuned in `.env` (on AWS, through the `BOT_SETTINGS` variable; see "
 | `VOICE_BARGE_IN_MS` | `500` | How much you must say before it pauses. Shorter sounds (a cough, "mm") don't count. |
 | `VOICE_ACKNOWLEDGE` | `true` | Say "one sec" to someone who asks while a reply to someone else is playing. |
 | `VOICE_SAVE_TO_THREADS` | `true` | Keep what each person asked in a call, and the reply, in their own typed thread. |
+| `CLAUDE_VOICE_THINKING` | `true` | `false` has Claude answer in calls without thinking first: it starts speaking sooner, but may judge less well when to stay quiet or use a tool. Needs `CLAUDE_VOICE_EFFORT` at `high` or below, and a voice model that allows it (Haiku does; Opus 5.5 always thinks). |
 
 ### Reminders and timers
 

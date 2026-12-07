@@ -83,8 +83,8 @@ class FakeMessages implements MessagesApi {
 }
 
 const routes: Record<'text' | 'voice', AssistantRoute> = {
-  text: { model: 'claude-opus-5-5', effort: 'medium', maxTokens: 16_000, timeoutMs: 10_000, webSearchMaxUses: 5 },
-  voice: { model: 'claude-haiku-5-5', effort: 'low', maxTokens: 8_000, timeoutMs: 10_000, webSearchMaxUses: 2 },
+  text: { model: 'claude-opus-5-5', effort: 'medium', thinking: true, maxTokens: 16_000, timeoutMs: 10_000, webSearchMaxUses: 5 },
+  voice: { model: 'claude-haiku-5-5', effort: 'low', thinking: true, maxTokens: 8_000, timeoutMs: 10_000, webSearchMaxUses: 2 },
 };
 
 const scope = { guildId: 'g1', userId: 'alice' };
@@ -515,6 +515,19 @@ describe('Assistant', () => {
       call = new CallConversation('America/New_York');
     });
 
+    it('answers without thinking first when that is turned off for calls, and still thinks in typed chats', async () => {
+      const assistant = makeAssistant(undefined, { routes: { text: routes.text, voice: { ...routes.voice, thinking: false } } });
+      call.hear(line('alice', 'Alice', 'Nimbus, thoughts?', 'named'));
+      fake.enqueue(says('Pizza sounds great.'));
+      expect((await assistant.respondInCall(callTurn(call, [ALICE]))).text).toBe('Pizza sounds great.');
+      expect(fake.requests[0]!.thinking).toEqual({ type: 'disabled' });
+      expect(fake.requests[0]!.output_config).toEqual({ effort: 'low' });
+
+      fake.enqueue(message([{ type: 'text', text: 'Hi Alice!' }], 'end_turn'));
+      await assistant.respond({ scope, userDisplayName: 'Alice', text: 'hello' });
+      expect(fake.requests[1]!.thinking).toEqual({ type: 'adaptive' });
+    });
+
     it('answers on the voice model from the shared conversation, caching up to the end of what was heard', async () => {
       call.hear(line('sam', 'Sam', 'pizza tonight?', 'others'));
       call.hear(line('alice', 'Alice', 'Nimbus, thoughts?', 'named', 5));
@@ -524,6 +537,7 @@ describe('Assistant', () => {
       expect(reply).toMatchObject({ text: 'Pizza sounds great.', silent: false, stopped: false, outcome: 'answered', model: 'claude-haiku-5-5' });
       const request = fake.requests[0]!;
       expect(request.model).toBe('claude-haiku-5-5');
+      expect(request.thinking).toEqual({ type: 'adaptive' });
       expect(request.output_config).toEqual({ effort: 'low' });
       expect(request).not.toHaveProperty('fallbacks'); // Haiku has no server-side fallback
       // The breakpoint is placed by hand, at the end of the part the next turn will repeat.

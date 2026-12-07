@@ -24,8 +24,8 @@ describe('loadConfig', () => {
 
   it('applies defaults: Opus for text, Haiku for voice, explicit effort levels', () => {
     const config = loadConfig({ ...required });
-    expect(config.claude.chat).toEqual({ model: 'claude-opus-5-5', effort: 'medium' });
-    expect(config.claude.voice).toEqual({ model: 'claude-haiku-5-5', effort: 'low' });
+    expect(config.claude.chat).toEqual({ model: 'claude-opus-5-5', effort: 'medium', thinking: true });
+    expect(config.claude.voice).toEqual({ model: 'claude-haiku-5-5', effort: 'low', thinking: true });
     expect(config.claude.webSearchEnabled).toBe(true);
     expect(config.assistant.name).toBe('Nimbus');
     expect(config.assistant.wakeWord).toBe('nimbus');
@@ -64,6 +64,19 @@ describe('loadConfig', () => {
     expect(config.claude.webSearchEnabled).toBe(false);
     expect(config.assistant.wakeSound).toBe(false);
     expect(config.storage.retentionDays).toBe(0);
+  });
+
+  it('can turn thinking off for calls, at an effort that allows it', () => {
+    expect(loadConfig({ ...required, CLAUDE_VOICE_THINKING: 'false' }).claude.voice).toEqual({ model: 'claude-haiku-5-5', effort: 'low', thinking: false });
+    expect(loadConfig({ ...required, CLAUDE_VOICE_THINKING: 'false', CLAUDE_VOICE_EFFORT: 'high' }).claude.voice.thinking).toBe(false);
+    // Typed chats always think.
+    expect(loadConfig({ ...required, CLAUDE_VOICE_THINKING: 'false' }).claude.chat.thinking).toBe(true);
+    for (const effort of ['xhigh', 'max']) {
+      expect(() => loadConfig({ ...required, CLAUDE_VOICE_THINKING: 'false', CLAUDE_VOICE_EFFORT: effort })).toThrow(
+        `CLAUDE_VOICE_THINKING: thinking can only be turned off at CLAUDE_VOICE_EFFORT low, medium or high (it is ${effort}).`,
+      );
+    }
+    expect(loadConfig({ ...required, CLAUDE_VOICE_EFFORT: 'max' }).claude.voice).toEqual({ model: 'claude-haiku-5-5', effort: 'max', thinking: true });
   });
 
   it('lists every missing or invalid setting at once', () => {

@@ -54,6 +54,7 @@ const envSchema = z.object({
   CLAUDE_VOICE_MODEL: z.string().default('claude-haiku-5-5'),
   CLAUDE_CHAT_EFFORT: z.enum(EFFORT_LEVELS).default('medium'),
   CLAUDE_VOICE_EFFORT: z.enum(EFFORT_LEVELS).default('low'),
+  CLAUDE_VOICE_THINKING: z.stringbool().default(true),
   WEB_SEARCH_ENABLED: z.stringbool().default(true),
 
   AWS_REGION: z.string({ error: 'AWS_REGION is required (used by Transcribe, Polly and Claude Platform on AWS)' }).min(1),
@@ -101,6 +102,8 @@ const envSchema = z.object({
 export interface ClaudeRouteConfig {
   model: string;
   effort: Effort;
+  /** Whether the model may think before it answers (adaptive thinking); off, it answers straight away. */
+  thinking: boolean;
 }
 
 /** Where Claude requests go, with what each provider needs. */
@@ -204,6 +207,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ? []
     : parsed.error.issues.map((issue) => `  - ${issue.path.join('.') || '(root)'}: ${issue.message}`);
   // Cross-field rule, checked alongside the others so every problem is reported at once.
+  // Claude turns thinking off only at effort high or below (at xhigh or max the request is refused).
+  if (parsed.success && !parsed.data.CLAUDE_VOICE_THINKING && (parsed.data.CLAUDE_VOICE_EFFORT === 'xhigh' || parsed.data.CLAUDE_VOICE_EFFORT === 'max')) {
+    problems.push(
+      `  - CLAUDE_VOICE_THINKING: thinking can only be turned off at CLAUDE_VOICE_EFFORT low, medium or high (it is ${parsed.data.CLAUDE_VOICE_EFFORT}).`,
+    );
+  }
   if ((cleaned.CLAUDE_PROVIDER ?? 'aws') === 'aws' && !cleaned.ANTHROPIC_AWS_WORKSPACE_ID) {
     problems.push(
       '  - ANTHROPIC_AWS_WORKSPACE_ID: required for Claude Platform on AWS (CLAUDE_PROVIDER=aws, the default). ' +
@@ -236,8 +245,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     discord: { token: e.DISCORD_BOT_TOKEN, clientId: e.CLIENT_ID, guildId: e.GUILD_ID },
     claude: {
       access,
-      chat: { model: e.CLAUDE_CHAT_MODEL, effort: e.CLAUDE_CHAT_EFFORT },
-      voice: { model: e.CLAUDE_VOICE_MODEL, effort: e.CLAUDE_VOICE_EFFORT },
+      chat: { model: e.CLAUDE_CHAT_MODEL, effort: e.CLAUDE_CHAT_EFFORT, thinking: true },
+      voice: { model: e.CLAUDE_VOICE_MODEL, effort: e.CLAUDE_VOICE_EFFORT, thinking: e.CLAUDE_VOICE_THINKING },
       webSearchEnabled: e.WEB_SEARCH_ENABLED,
     },
     aws: {
