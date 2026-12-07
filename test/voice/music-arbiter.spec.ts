@@ -99,3 +99,42 @@ describe('MusicArbiter', () => {
     expect(player.status).toBe('playing');
   });
 });
+
+describe('MusicArbiter, turning music down rather than pausing it', () => {
+  let player: FakePlayer;
+  let ducked: boolean[];
+  let arbiter: MusicArbiter;
+
+  beforeEach(() => {
+    player = new FakePlayer();
+    ducked = [];
+    arbiter = new MusicArbiter(player, { setDucked: (on) => void ducked.push(on) });
+  });
+
+  it('turns the music down from the wake word through the reply, keeps it playing, and brings it back once', () => {
+    const release = arbiter.hold();
+    arbiter.speechStarted();
+    release();
+    expect(ducked.at(-1)).toBe(true);
+    arbiter.speechEnded();
+    expect(ducked.at(-1)).toBe(false);
+    expect(ducked.filter((on) => !on)).toHaveLength(1);
+    expect(player.pauses).toBe(0);
+    expect(arbiter.reportedState()).toBe('playing');
+  });
+
+  it('keeps a pause someone asked for, and resumes at once when asked, still turned down', () => {
+    const release = arbiter.hold();
+    expect(arbiter.userPause()).toBe(true);
+    expect(arbiter.reportedState()).toBe('paused');
+    release();
+    // The assistant is done: the music stays paused, as asked.
+    expect(player.status).toBe('paused');
+    expect(ducked.at(-1)).toBe(false);
+
+    arbiter.hold();
+    expect(arbiter.userResume()).toBe(true);
+    expect(player.status).toBe('playing');
+    expect(ducked.at(-1)).toBe(true);
+  });
+});

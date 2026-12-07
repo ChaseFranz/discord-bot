@@ -11,12 +11,18 @@ export interface PausablePlayer {
   unpause(): boolean;
 }
 
+/** Turns music down rather than pausing it (an AudioMixer). */
+export interface Ducker {
+  setDucked(ducked: boolean): void;
+}
+
 /**
- * Decides when music pauses and resumes around the assistant.
+ * Decides when music makes way for the assistant, and when it comes back.
  *
- * Music goes quiet while the assistant is talking, and while it's preparing a reply (a "hold",
- * taken when it hears its name). It comes back once both are over, unless someone paused the music
- * on purpose in the meantime. A resume request during that time is honoured once the assistant is done.
+ * Music makes way while the assistant is talking, and while it's preparing a reply (a "hold",
+ * taken when it hears its name), and comes back once both are over. With a `ducker` it goes on
+ * playing, turned down; without one it pauses, and doesn't come back if someone paused it on
+ * purpose meanwhile (a resume asked for then is honoured once the assistant is done).
  */
 export class MusicArbiter {
   private holds = 0;
@@ -24,7 +30,10 @@ export class MusicArbiter {
   /** Music is paused only because the assistant needed quiet, so it should come back afterwards. */
   private pausedForAssistant = false;
 
-  constructor(private readonly player: PausablePlayer) {}
+  constructor(
+    private readonly player: PausablePlayer,
+    private readonly ducker?: Ducker,
+  ) {}
 
   get assistantActive(): boolean {
     return this.speaking || this.holds > 0;
@@ -66,7 +75,8 @@ export class MusicArbiter {
   /** Someone asked to resume the music. */
   userResume(): boolean {
     if (this.player.status !== 'paused') return false;
-    if (this.assistantActive) {
+    // Turned down rather than paused for the assistant: it can come back now, still turned down.
+    if (this.assistantActive && !this.ducker) {
       // Resume once the assistant has finished.
       this.pausedForAssistant = true;
       return true;
@@ -95,6 +105,10 @@ export class MusicArbiter {
   }
 
   private quiet(): void {
+    if (this.ducker) {
+      this.ducker.setDucked(true);
+      return;
+    }
     const status = this.player.status;
     if (!this.pausedForAssistant && (status === 'playing' || status === 'buffering') && this.player.pause()) {
       this.pausedForAssistant = true;
@@ -102,7 +116,12 @@ export class MusicArbiter {
   }
 
   private maybeResume(): void {
-    if (this.assistantActive || !this.pausedForAssistant) return;
+    if (this.assistantActive) return;
+    if (this.ducker) {
+      this.ducker.setDucked(false);
+      return;
+    }
+    if (!this.pausedForAssistant) return;
     this.pausedForAssistant = false;
     if (this.player.status === 'paused') this.player.unpause();
   }

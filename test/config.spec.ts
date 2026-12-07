@@ -42,7 +42,7 @@ describe('loadConfig', () => {
       pollyStreaming: true,
     });
     expect(loadConfig({ ...required, POLLY_STREAMING: 'false' }).aws.pollyStreaming).toBe(false);
-    expect(config.music).toEqual({ enabled: true, source: 'direct', ytDlpPath: 'yt-dlp', helpers: undefined, loudness: -22 });
+    expect(config.music).toEqual({ enabled: true, source: 'direct', ytDlpPath: 'yt-dlp', helpers: undefined, loudness: -22, ducking: 12 });
     expect(loadConfig({ ...required, MUSIC_ENABLED: 'false' }).music.enabled).toBe(false);
     expect(loadConfig({ ...required, YT_DLP_PATH: '/opt/bin/yt-dlp' }).music.ytDlpPath).toBe('/opt/bin/yt-dlp');
   });
@@ -64,6 +64,13 @@ describe('loadConfig', () => {
     expect(config.claude.webSearchEnabled).toBe(false);
     expect(config.assistant.wakeSound).toBe(false);
     expect(config.storage.retentionDays).toBe(0);
+  });
+
+  it('turns music down 12 dB for Nimbus by default, by another amount, or pauses it instead', () => {
+    expect(loadConfig({ ...required }).music.ducking).toBe(12);
+    expect(loadConfig({ ...required, MUSIC_DUCKING: '20' }).music.ducking).toBe(20);
+    expect(loadConfig({ ...required, MUSIC_DUCKING: 'off' }).music.ducking).toBeUndefined();
+    for (const bad of ['1', '60', 'quiet']) expect(() => loadConfig({ ...required, MUSIC_DUCKING: bad })).toThrow(/MUSIC_DUCKING/);
   });
 
   it('levels songs to the voice by default, to another loudness, or not at all', () => {
@@ -141,7 +148,7 @@ describe('loadConfig', () => {
       MUSIC_HELPER_API_URL: 'https://abc.lambda-url.us-east-1.on.aws/', MUSIC_RELAY_BUCKET: 'nimbus-music-relay',
     };
     expect(loadConfig(helpers).music).toEqual({
-      enabled: true, source: 'helpers', ytDlpPath: 'yt-dlp', loudness: -22,
+      enabled: true, source: 'helpers', ytDlpPath: 'yt-dlp', loudness: -22, ducking: 12,
       helpers: {
         apiUrl: 'https://abc.lambda-url.us-east-1.on.aws/', relayBucket: 'nimbus-music-relay',
         guideUrl: 'https://github.com/ChaseFranz/discord-bot/tree/main/helper#readme',
