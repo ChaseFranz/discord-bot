@@ -13,6 +13,13 @@ export type FollowUps = (typeof FOLLOW_UPS)[number];
 /** Whose voice makes the assistant pause mid-reply. */
 export const BARGE_IN = ['askers', 'everyone', 'off'] as const;
 export type BargeIn = (typeof BARGE_IN)[number];
+/**
+ * How loud songs are played by default, in LUFS: as loud as Nimbus's own voice. Polly's generative
+ * voices measure -22 to -24 LUFS (Kenneth, streamed as in calls, -22.3), while songs as YouTube
+ * serves them are often -6 to -8 (a loud pop track) and sometimes -21 or quieter (solo piano).
+ */
+export const DEFAULT_MUSIC_LOUDNESS = -22;
+
 /** Who fetches music from YouTube: the bot itself, or a helper on someone's own computer. */
 export const MUSIC_SOURCES = ['direct', 'helpers'] as const;
 export type MusicSource = (typeof MUSIC_SOURCES)[number];
@@ -63,6 +70,8 @@ const envSchema = z.object({
   POLLY_STREAMING: z.stringbool().default(true),
 
   MUSIC_ENABLED: z.stringbool().default(true),
+  // A loudness in LUFS (-40 to -5), or off. See config.music.loudness.
+  MUSIC_LOUDNESS: z.union([z.literal('off'), z.coerce.number().min(-40).max(-5)]).default(DEFAULT_MUSIC_LOUDNESS),
   MUSIC_SOURCE: z.enum(MUSIC_SOURCES).default('direct'),
   YT_DLP_PATH: z.string().min(1).default('yt-dlp'),
   MUSIC_HELPER_API_URL: z.url().optional(),
@@ -145,6 +154,11 @@ export interface AppConfig {
     ytDlpPath: string;
     /** Set when `source` is 'helpers'. */
     helpers: MusicHelperConfig | undefined;
+    /**
+     * How loud songs are made, in LUFS, so they sit level with Nimbus's voice (see
+     * DEFAULT_MUSIC_LOUDNESS); undefined plays them as loud as they come.
+     */
+    loudness: number | undefined;
   };
   assistant: {
     name: string;
@@ -260,6 +274,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
               downloadUrl: e.MUSIC_HELPER_DOWNLOAD_URL.replace(/\/+$/, ''),
             }
           : undefined,
+      loudness: e.MUSIC_LOUDNESS === 'off' ? undefined : e.MUSIC_LOUDNESS,
     },
     assistant: {
       name: e.ASSISTANT_NAME,

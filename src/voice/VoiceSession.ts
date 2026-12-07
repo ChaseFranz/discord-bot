@@ -26,6 +26,7 @@ import { MusicArbiter, type PausablePlayer, type PlayerStatus } from './MusicArb
 import { captureUtterance, type CaptureOptions, type CapturedUtterance } from './SpeechCapture.js';
 import { openReplySpeech, type ReplySpeech } from './ReplySpeech.js';
 import { SpeechQueue } from './SpeechQueue.js';
+import { levelMusic } from './musicLoudness.js';
 
 export interface VoiceSessionDeps {
   logger: Logger;
@@ -40,6 +41,8 @@ export interface VoiceSessionDeps {
    */
   admitSpeaker: (guildId: string, userId: string) => boolean | Promise<boolean>;
   meter: UsageMeter;
+  /** How loud songs are made, in LUFS, to sit level with the voice (see levelMusic); undefined plays them as they come. */
+  musicLoudness?: number;
 }
 
 /** Audio ready to play, or to throw away if it was cancelled while being prepared. */
@@ -462,13 +465,19 @@ export class VoiceSession {
   private createMusicOutput(): MusicOutput {
     const player = this.musicPlayer;
     const arbiter = this.arbiter;
+    const loudness = this.deps.musicLoudness;
     return {
       get state() {
         return arbiter.reportedState();
       },
       play(stream: Readable) {
         arbiter.trackChanged();
-        player.play(createAudioResource(stream, { inputType: StreamType.Arbitrary }));
+        if (loudness === undefined) {
+          player.play(createAudioResource(stream, { inputType: StreamType.Arbitrary }));
+          return;
+        }
+        const levelled = levelMusic(stream, loudness);
+        player.play(createAudioResource(levelled.stream, { inputType: levelled.type }));
       },
       stop() {
         arbiter.trackChanged();

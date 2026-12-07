@@ -42,7 +42,7 @@ describe('loadConfig', () => {
       pollyStreaming: true,
     });
     expect(loadConfig({ ...required, POLLY_STREAMING: 'false' }).aws.pollyStreaming).toBe(false);
-    expect(config.music).toEqual({ enabled: true, source: 'direct', ytDlpPath: 'yt-dlp', helpers: undefined });
+    expect(config.music).toEqual({ enabled: true, source: 'direct', ytDlpPath: 'yt-dlp', helpers: undefined, loudness: -22 });
     expect(loadConfig({ ...required, MUSIC_ENABLED: 'false' }).music.enabled).toBe(false);
     expect(loadConfig({ ...required, YT_DLP_PATH: '/opt/bin/yt-dlp' }).music.ytDlpPath).toBe('/opt/bin/yt-dlp');
   });
@@ -64,6 +64,13 @@ describe('loadConfig', () => {
     expect(config.claude.webSearchEnabled).toBe(false);
     expect(config.assistant.wakeSound).toBe(false);
     expect(config.storage.retentionDays).toBe(0);
+  });
+
+  it('levels songs to the voice by default, to another loudness, or not at all', () => {
+    expect(loadConfig({ ...required }).music.loudness).toBe(-22);
+    expect(loadConfig({ ...required, MUSIC_LOUDNESS: '-16' }).music.loudness).toBe(-16);
+    expect(loadConfig({ ...required, MUSIC_LOUDNESS: 'off' }).music.loudness).toBeUndefined();
+    for (const bad of ['-2', '-60', 'loud']) expect(() => loadConfig({ ...required, MUSIC_LOUDNESS: bad })).toThrow(/MUSIC_LOUDNESS/);
   });
 
   it('lists every missing or invalid setting at once', () => {
@@ -121,7 +128,7 @@ describe('loadConfig', () => {
       MUSIC_HELPER_API_URL: 'https://abc.lambda-url.us-east-1.on.aws/', MUSIC_RELAY_BUCKET: 'nimbus-music-relay',
     };
     expect(loadConfig(helpers).music).toEqual({
-      enabled: true, source: 'helpers', ytDlpPath: 'yt-dlp',
+      enabled: true, source: 'helpers', ytDlpPath: 'yt-dlp', loudness: -22,
       helpers: {
         apiUrl: 'https://abc.lambda-url.us-east-1.on.aws/', relayBucket: 'nimbus-music-relay',
         guideUrl: 'https://github.com/ChaseFranz/discord-bot/tree/main/helper#readme',

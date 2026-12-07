@@ -7,7 +7,7 @@ Nimbus is an Alexa-style assistant for your Discord voice calls, powered by Clau
 - **Conversations feel natural**: after Nimbus answers, anyone can keep talking to it for a few seconds without saying its name. Talk over its answer and it pauses to hear you. "Nimbus, stop" cuts it off instantly.
 - An **MCP memory server** gives Claude tools to search and read past voice conversations, short recaps of past calls, and each person's own history. Old context is fetched when it's needed instead of always being stuffed into the prompt.
 - **Reminders and timers**, said out loud in the call or posted as a mention ("Nimbus, remind us at 9 to start the raid").
-- **Music** from YouTube, by slash command or by voice ("Nimbus, play some lo-fi"). Music pauses while the assistant talks. On AWS, where YouTube won't serve the bot, a small [music helper](helper/README.md) that someone runs on their own computer fetches it.
+- **Music** from YouTube, by slash command or by voice ("Nimbus, play some lo-fi"). Music pauses while the assistant talks, and every song is played as loud as Nimbus's voice (`MUSIC_LOUDNESS`, -22 LUFS by default; `off` plays songs as they come). As YouTube serves them, a pop song is often 15 dB louder than the voice and solo piano about level with it, so each is evened out as it plays. On AWS, where YouTube won't serve the bot, a small [music helper](helper/README.md) that someone runs on their own computer fetches it.
 - **Web search** for anything recent (news, scores, prices, weather).
 - **Privacy and cost controls**: everyone chooses what gets transcribed with `/privacy`, and a daily spending cap (default $5) with `/usage` keeps the bill predictable.
 

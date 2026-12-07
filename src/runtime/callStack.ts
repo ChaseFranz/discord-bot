@@ -58,6 +58,7 @@ export async function buildCallStack(core: Core, bot: DiscordBot, alarm: Reminde
     stt,
     tts,
     clock,
+    musicLoudness: config.music.loudness,
     capture: { ...DEFAULT_CAPTURE_OPTIONS, silenceMs: config.call.silenceMs },
     // Nothing is captured from people who opted out, or from anyone once today's budget is spent.
     // Asked when someone starts talking and every second while they do, and read from storage each
@@ -88,6 +89,7 @@ export async function buildCallStack(core: Core, bot: DiscordBot, alarm: Reminde
     }
   }
   if (!config.music.enabled) logger.info('Music is turned off (MUSIC_ENABLED=false): the music commands and Nimbus will say so.');
+  else if (config.music.loudness !== undefined) logger.info(`Songs are levelled to ${config.music.loudness} LUFS, to sit with Nimbus's voice (MUSIC_LOUDNESS).`);
   const music = new MusicService(voice, tracks, logger);
 
   const assistant = core.assistant([
