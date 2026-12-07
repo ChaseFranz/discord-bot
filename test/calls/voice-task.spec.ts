@@ -35,7 +35,7 @@ const command = (name: string, voice: BotCommand['voice']): BotCommand => ({
 
 function context(replies: Reply[]): CommandContext {
   return {
-    commandName: 'join', guildId: 'g', userId: 'u1', userTag: 'alice', displayName: 'Alice', channelId: 'c', channelName: 'general',
+    commandName: 'join', guildId: 'g', userId: 'u1', userTag: 'alice', displayName: 'Alice', requestedAt: 0, channelId: 'c', channelName: 'general',
     string: () => null,
     editReply: async (reply) => void replies.push(reply),
     followUp: async (reply) => void replies.push(reply),

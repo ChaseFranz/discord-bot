@@ -29,7 +29,7 @@ describe('/musichelper', () => {
   });
 
   const context = (userId: string, displayName: string, action?: string): CommandContext => ({
-    commandName: 'musichelper', guildId: GUILD, userId, userTag: displayName.toLowerCase(), displayName, channelId: 'c', channelName: 'general',
+    commandName: 'musichelper', guildId: GUILD, userId, userTag: displayName.toLowerCase(), displayName, requestedAt: 0, channelId: 'c', channelName: 'general',
     string: (name) => (name === 'action' ? (action ?? null) : null),
     editReply: async (reply) => void replies.push(reply),
     followUp: async (reply) => void replies.push(reply),

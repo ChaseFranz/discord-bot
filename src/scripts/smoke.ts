@@ -164,7 +164,7 @@ async function smokeClaude(): Promise<void> {
       logger.info(`  [would start speaking after ${Date.now() - started} ms] ${piece}`);
     });
     const reply = await assistant.respondInCall({
-      guildId: GUILD, conversation: call, askers: askers.map(([who, said]) => ({ ...who, said })),
+      guildId: GUILD, conversation: call, askers: askers.map(([who, said]) => ({ ...who, said, askedAt: started })),
       channelId: 'vc1', channelName: 'General', peoplePresent: [alex, sam, smoke], musicStatus: 'nothing playing',
       onText: (delta) => chunker.push(delta),
     });

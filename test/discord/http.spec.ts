@@ -7,6 +7,7 @@ import {
   httpComponentContext,
   isChatInputGuildCommand,
   isGuildComponent,
+  snowflakeTime,
   type DiscordRestApi,
 } from '../../src/discord/http.js';
 import { createSignatureVerifier, initialResponse } from '../../src/discord/httpEdge.js';
@@ -93,6 +94,13 @@ describe('HTTP interactions', () => {
       { method: 'PATCH', route: '/webhooks/app/tok/messages/%40original', body: { content: 'Done', allowed_mentions: { parse: [] } }, auth: false },
       { method: 'POST', route: '/webhooks/app/tok', body: { content: 'More', allowed_mentions: { parse: [] }, flags: 64 }, auth: false },
     ]);
+  });
+
+  it('tells when a command was sent from its id', () => {
+    // Discord's own example: id 175928847299117063 was made at 2016-04-30 11:18:25.796 UTC.
+    expect(snowflakeTime('175928847299117063')).toBe(Date.UTC(2016, 3, 30, 11, 18, 25, 796));
+    const before = Date.now();
+    expect(snowflakeTime('not-an-id')).toBeGreaterThanOrEqual(before);
   });
 
   it('reads buttons and menus, and edits the message they are on', async () => {

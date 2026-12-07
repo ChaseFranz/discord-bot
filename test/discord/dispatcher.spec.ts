@@ -12,6 +12,7 @@ function commandContext(replies: Reply[]): CommandContext {
     userId: 'u',
     userTag: 'alice',
     displayName: 'Alice',
+    requestedAt: 0,
     channelId: 'c',
     channelName: 'general',
     string: () => null,

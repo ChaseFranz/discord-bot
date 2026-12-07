@@ -58,6 +58,7 @@ function commandContext(interaction: ChatInputCommandInteraction<'cached'>, ephe
     userId: interaction.user.id,
     userTag: interaction.user.tag,
     displayName: interaction.member.displayName,
+    requestedAt: interaction.createdTimestamp,
     channelId: interaction.channelId,
     channelName: interaction.channel?.name,
     string: (name) => interaction.options.getString(name),

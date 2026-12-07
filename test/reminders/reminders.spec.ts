@@ -18,6 +18,7 @@ function context(overrides: Partial<ToolContext> = {}): ToolContext {
     userId: 'alice',
     userDisplayName: 'Alice',
     modality: 'voice',
+    requestedAt: 0,
     voiceChannelId: 'vc',
     textChannelId: 'vc',
     signals: { silenceRequested: false, stopRequested: false, leaveRequested: false },

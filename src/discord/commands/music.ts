@@ -22,7 +22,14 @@ export const playCommand: BotCommand = {
       return;
     }
     const query = context.string('query') ?? '';
-    const { track, position } = await music.play(context.guildId, call.id, query, context.displayName);
+    const { track, position, alreadyQueued } = await music.play(context.guildId, call.id, query, {
+      requestedAt: context.requestedAt,
+      by: context.displayName,
+    });
+    if (alreadyQueued) {
+      await context.editReply(`**${track.title}** was already queued by ${track.requestedBy ?? 'someone else'} at the same time, so it wasn't added twice.`);
+      return;
+    }
     await context.editReply(
       position === 0 ? `Now playing **${track.title}**.` : `Added **${track.title}** to the queue (position ${position}).`,
     );
@@ -35,8 +42,24 @@ export const skipCommand: BotCommand = {
   voice: 'in-call',
   feature: 'music',
   async execute(context, services) {
-    const skipped = requireVoice(services).music.skip(context.guildId);
-    await context.editReply(`Skipped **${skipped.title}**.`);
+    const { skipped, notHeardYet, previous } = requireVoice(services).music.skip(context.guildId, {
+      requestedAt: context.requestedAt,
+      by: context.displayName,
+    });
+    if (skipped[0]) {
+      await context.editReply(`Skipped **${skipped[0].title}**.`);
+      return;
+    }
+    const by = previous?.by && previous.by !== context.displayName ? ` by ${previous.by}` : '';
+    if (!notHeardYet) {
+      await context.editReply(`**${previous?.track.title ?? 'That song'}** is already being skipped${by}.`);
+      return;
+    }
+    await context.editReply(
+      previous
+        ? `**${previous.track.title}** was already skipped${by}, so **${notHeardYet.title}** keeps playing. Use /skip again to skip it too.`
+        : `**${notHeardYet.title}** only started after you asked, so it keeps playing. Use /skip again to skip it.`,
+    );
   },
 };
 

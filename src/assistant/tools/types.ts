@@ -39,6 +39,11 @@ export interface ToolContext {
   voiceChannelId: string | undefined;
   /** Text channel the request came from (a voice channel's own chat for spoken requests). */
   textChannelId: string | undefined;
+  /**
+   * When they started asking: began speaking, in a call. A tool acts on what they knew then, so that
+   * several people asking for the same thing at once ("skip this song") get it done once.
+   */
+  requestedAt: number;
   signals: TurnSignals;
 }
 
