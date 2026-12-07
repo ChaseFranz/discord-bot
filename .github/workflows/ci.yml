@@ -24,6 +24,9 @@ jobs:
           node-version: '24.15'
           cache: npm
       - run: npm ci
+      # Music is levelled by ffmpeg, and its tests run the real thing.
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
       - run: npm run typecheck
       - run: npm test
         env:
