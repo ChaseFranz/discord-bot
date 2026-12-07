@@ -89,7 +89,10 @@ export async function buildCallStack(core: Core, bot: DiscordBot, alarm: Reminde
     }
   }
   if (!config.music.enabled) logger.info('Music is turned off (MUSIC_ENABLED=false): the music commands and Nimbus will say so.');
-  else if (config.music.loudness !== undefined) logger.info(`Songs are levelled to ${config.music.loudness} LUFS, to sit with Nimbus's voice (MUSIC_LOUDNESS).`);
+  else {
+    const level = config.music.loudness === undefined ? 'played as loud as they come' : `levelled to ${config.music.loudness} LUFS, to sit with Nimbus's voice`;
+    logger.info(`Songs are ${level} (MUSIC_LOUDNESS), and sent at each voice channel's own bitrate.`);
+  }
   if (!config.claude.voice.thinking) logger.info('Claude answers in calls without thinking first (CLAUDE_VOICE_THINKING=false).');
   const music = new MusicService(voice, tracks, logger);
 

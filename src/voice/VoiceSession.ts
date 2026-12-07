@@ -26,7 +26,7 @@ import { MusicArbiter, type PausablePlayer, type PlayerStatus } from './MusicArb
 import { captureUtterance, type CaptureOptions, type CapturedUtterance } from './SpeechCapture.js';
 import { openReplySpeech, type ReplySpeech } from './ReplySpeech.js';
 import { SpeechQueue } from './SpeechQueue.js';
-import { levelMusic } from './musicLoudness.js';
+import { musicResource } from './musicAudio.js';
 
 export interface VoiceSessionDeps {
   logger: Logger;
@@ -41,7 +41,7 @@ export interface VoiceSessionDeps {
    */
   admitSpeaker: (guildId: string, userId: string) => boolean | Promise<boolean>;
   meter: UsageMeter;
-  /** How loud songs are made, in LUFS, to sit level with the voice (see levelMusic); undefined plays them as they come. */
+  /** How loud songs are made, in LUFS, to sit level with the voice (see musicResource); undefined plays them as they come. */
   musicLoudness?: number;
 }
 
@@ -466,18 +466,16 @@ export class VoiceSession {
     const player = this.musicPlayer;
     const arbiter = this.arbiter;
     const loudness = this.deps.musicLoudness;
+    // The channel the bot is in when a song starts (it can be moved), for that channel's bitrate.
+    const channel = () => this.currentChannel;
     return {
       get state() {
         return arbiter.reportedState();
       },
       play(stream: Readable) {
         arbiter.trackChanged();
-        if (loudness === undefined) {
-          player.play(createAudioResource(stream, { inputType: StreamType.Arbitrary }));
-          return;
-        }
-        const levelled = levelMusic(stream, loudness);
-        player.play(createAudioResource(levelled.stream, { inputType: levelled.type }));
+        // Sent at the channel's own bitrate: the quality it was set up for, and no more than it allows.
+        player.play(musicResource(stream, { loudness, bitrate: channelBitrate(channel()) }));
       },
       stop() {
         arbiter.trackChanged();
@@ -502,6 +500,14 @@ export class VoiceSession {
       },
     };
   }
+}
+
+/** Discord's default for a voice channel, for a channel that doesn't say (it always should). */
+const DEFAULT_CHANNEL_BITRATE = 64_000;
+
+/** A voice channel's bitrate setting, in bits per second. */
+function channelBitrate(channel: VoiceBasedChannel): number {
+  return Number.isFinite(channel.bitrate) && channel.bitrate > 0 ? channel.bitrate : DEFAULT_CHANNEL_BITRATE;
 }
 
 /** Adapts a @discordjs/voice AudioPlayer to what MusicArbiter needs. */
