@@ -542,7 +542,7 @@ describe('Assistant', () => {
       expect(request).not.toHaveProperty('fallbacks'); // Haiku has no server-side fallback
       // The breakpoint is placed by hand, at the end of the part the next turn will repeat.
       expect(request).not.toHaveProperty('cache_control');
-      expect((request.system as Array<{ text: string }>)[0]!.text).toContain('You are Nimbus, a voice assistant taking part in voice calls');
+      expect((request.system as Array<{ text: string }>)[0]!.text).toContain("You are Nimbus, one of the group in this Discord server's voice calls");
       expect(request.messages).toHaveLength(2);
       expect(request.messages[0]).toEqual({
         role: 'user',
@@ -727,7 +727,7 @@ describe('Assistant', () => {
       call.hear(line('alice', 'Alice', 'Nimbus, and again', 'named', 4));
       fake.enqueue(says('Sure.'));
       await assistant.respondInCall(callTurn(call, [SAM, ALICE]));
-      expect(String(fake.requests[1]!.messages.at(-1)!.content)).toContain('Style: Helpful and natural');
+      expect(String(fake.requests[1]!.messages.at(-1)!.content)).toContain('Style: Casual, like one of the friends in the call');
     });
 
     it('attaches notes about the people in the call after the cached part, without keeping them', async () => {
