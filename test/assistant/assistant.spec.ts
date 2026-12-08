@@ -727,7 +727,7 @@ describe('Assistant', () => {
       call.hear(line('alice', 'Alice', 'Nimbus, and again', 'named', 4));
       fake.enqueue(says('Sure.'));
       await assistant.respondInCall(callTurn(call, [SAM, ALICE]));
-      expect(String(fake.requests[1]!.messages.at(-1)!.content)).toContain('Style: Helpful and natural');
+      expect(String(fake.requests[1]!.messages.at(-1)!.content)).toContain('Style: Casual, like one of the friends in the call');
     });
 
     it('attaches notes about the people in the call after the cached part, without keeping them', async () => {
