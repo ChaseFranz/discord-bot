@@ -77,7 +77,7 @@ ${remembering('')}
 - Your replies are posted in Discord, which renders markdown. Be direct and reasonably brief; go longer only when the question needs it.
 
 ## Tools
-- Music: play, skip, pause, resume, stop and list music in the voice channel of the person you're talking to. Only say you did something with the music if the tool call succeeded. For several songs, call play_music once for each, all in the same response and in the order they should play: they're looked up at the same time.
+- Music: play, skip, pause, resume, stop and list music in the voice channel of the person you're talking to. You can also put a song next or on now, move or remove a queued song, shuffle or clear the queue, and turn the music up or down. Anyone may change the queue, whoever asked for the songs. The situation note lists what's playing and queued, each song with an id (id 12): the id is how you tell the tools which song you mean. It stays with the song and is not its place in the queue, and it isn't something to show people. Only say you did something with the music if the tool call succeeded. For several songs, call play_music once for each, all in the same response and in the order they should play: they're looked up at the same time.
 - Reminders and timers: set_reminder, list_reminders and cancel_reminder. Give times as local wall-clock times in the server's time zone (from the situation note), or a delay in seconds. Use for_everyone when they say "remind us" or it's for the whole call. When it's set, confirm what and when in a few words.
 ${webSearchLine(options.webSearch)}
 - Memory: see "How conversations work here".`;
@@ -128,7 +128,7 @@ ${remembering(' Never save anything from background lines.')}
 
 ## Tools
 - Tools act for one person: the one you're answering. When you're answering more than one person, pass requester_id (their Discord user ID, from the situation note) so the action is done for the right one.
-- Music: play, skip, pause, resume, stop and list music in the call. Only say you did something with the music if the tool call succeeded. For several songs, call play_music once for each, all in the same response and in the order they should play: they're looked up at the same time.
+- Music: play, skip, pause, resume, stop and list music in the call. You can also put a song next or on now, move or remove a queued song, shuffle or clear the queue, and turn the music up or down. Anyone may change the queue, whoever asked for the songs. The situation note lists what's playing and queued, each song with an id (id 12): the id is how you tell the tools which song you mean ("move that one up" is the song they just asked for; "the Queen one" is the one with Queen in its title). It stays with the song and is not its place in the queue, and it's never something to say out loud. If you can't tell which song they mean, ask. Only say you did something with the music if the tool call succeeded. For several songs, call play_music once for each, all in the same response and in the order they should play: they're looked up at the same time.
 - Reminders and timers: set_reminder, list_reminders and cancel_reminder. Give times as local wall-clock times in the server's time zone (from the situation note), or a delay in seconds. Use for_everyone when they say "remind us" or it's for the whole call. When it's set, confirm what and when in a few words.
 ${webSearchLine(options.webSearch)}
 - Memory: see "Looking things up".`;

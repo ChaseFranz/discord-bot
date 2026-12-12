@@ -11,6 +11,8 @@ function context(replies: Reply[]): CommandContext {
   return {
     commandName: 'play', guildId: 'g', userId: 'u', userTag: 'alice', displayName: 'Alice', requestedAt: 0, channelId: 'c', channelName: 'general',
     string: () => 'jelly fish jam',
+    subcommand: null,
+    integer: () => null,
     editReply: async (reply) => void replies.push(reply),
     followUp: async (reply) => void replies.push(reply),
   };
@@ -28,7 +30,7 @@ describe('music turned off (MUSIC_ENABLED=false)', () => {
   const allMusic = Object.values(musicCommands) as BotCommand[];
 
   it('covers every music command', () => {
-    expect(allMusic.map((command) => command.data.name).sort()).toEqual(['pause', 'play', 'queue', 'resume', 'skip', 'stop']);
+    expect(allMusic.map((command) => command.data.name).sort()).toEqual(['pause', 'play', 'queue', 'resume', 'skip', 'stop', 'volume']);
     expect(allMusic.every((command) => command.feature === 'music')).toBe(true);
   });
 

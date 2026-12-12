@@ -31,8 +31,12 @@ export interface CommandContext {
   readonly requestedAt: number;
   readonly channelId: string;
   readonly channelName: string | undefined;
+  /** Which subcommand was used ("move" for /queue move), or null when the command has none. */
+  readonly subcommand: string | null;
   /** A string option, or null when it wasn't given. */
   string(name: string): string | null;
+  /** A whole-number option, or null when it wasn't given. */
+  integer(name: string): number | null;
   /** Replaces the deferred reply. */
   editReply(reply: Reply): Promise<void>;
   /** Sends another message (ephemeral if the command is). */

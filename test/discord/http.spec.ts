@@ -96,6 +96,49 @@ describe('HTTP interactions', () => {
     ]);
   });
 
+  it('reads a subcommand with its own options, and whole-number options', () => {
+    const { rest } = fakeRest();
+    const contextOf = (name: string, options: unknown[]) => {
+      const interaction = { ...chatCommand, data: { id: 'cmd', name, type: ApplicationCommandType.ChatInput, options } } as unknown as APIInteraction;
+      if (!isChatInputGuildCommand(interaction)) throw new Error('unreachable');
+      return httpCommandContext(interaction, { rest, applicationId: 'app', ephemeral: false });
+    };
+    const move = contextOf('queue', [
+      {
+        name: 'move',
+        type: ApplicationCommandOptionType.Subcommand,
+        options: [
+          { name: 'from', type: ApplicationCommandOptionType.Integer, value: 4 },
+          { name: 'to', type: ApplicationCommandOptionType.Integer, value: 1 },
+        ],
+      },
+    ]);
+    expect(move.subcommand).toBe('move');
+    expect(move.integer('from')).toBe(4);
+    expect(move.integer('to')).toBe(1);
+    expect(move.integer('position')).toBeNull();
+    // A number is not text, and the subcommand is not an option of its own.
+    expect(move.string('from')).toBeNull();
+    expect(move.string('move')).toBeNull();
+
+    const shuffle = contextOf('queue', [{ name: 'shuffle', type: ApplicationCommandOptionType.Subcommand }]);
+    expect(shuffle.subcommand).toBe('shuffle');
+    expect(shuffle.integer('from')).toBeNull();
+
+    const volume = contextOf('volume', [{ name: 'percent', type: ApplicationCommandOptionType.Integer, value: 70 }]);
+    expect(volume.subcommand).toBeNull();
+    expect(volume.integer('percent')).toBe(70);
+
+    const play = contextOf('play', [
+      { name: 'query', type: ApplicationCommandOptionType.String, value: 'jelly fish jam' },
+      { name: 'when', type: ApplicationCommandOptionType.String, value: 'next' },
+    ]);
+    expect(play.subcommand).toBeNull();
+    expect(play.string('when')).toBe('next');
+    expect(play.integer('query')).toBeNull();
+    expect(contextOf('queue', []).subcommand).toBeNull();
+  });
+
   it('tells when a command was sent from its id', () => {
     // Discord's own example: id 175928847299117063 was made at 2016-04-30 11:18:25.796 UTC.
     expect(snowflakeTime('175928847299117063')).toBe(Date.UTC(2016, 3, 30, 11, 18, 25, 796));

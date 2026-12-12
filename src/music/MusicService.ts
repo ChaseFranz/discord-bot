@@ -2,6 +2,7 @@ import type { Logger } from '../logging/logger.js';
 import { describeError } from '../logging/logger.js';
 import type { Clock } from '../util/time.js';
 import { MusicError, type MusicHost, type MusicOutput, type MusicStatus, type Track, type TrackSource } from './types.js';
+import { DEFAULT_VOLUME, clampVolume } from './volume.js';
 
 /**
  * A request acts on what the person knew when they asked, so that several people asking for the
@@ -19,12 +20,26 @@ export interface MusicRequest {
   by?: string;
 }
 
+/** Where a song asked for goes: at the end of the queue, straight after the one playing, or on now in its place. */
+export const PLAY_WHEN = ['last', 'next', 'now'] as const;
+export type PlayWhen = (typeof PLAY_WHEN)[number];
+
 export interface PlayResult {
   track: Track;
   /** 0: playing (or about to). */
   position: number;
   /** It was already queued, after they asked, for someone who asked for it at the same time: not queued twice. */
   alreadyQueued: boolean;
+  /** It was in the queue already and was moved up (asked for 'next' or 'now'), rather than queued a second time. */
+  moved?: boolean;
+  /** The song it took over from (asked for 'now'). */
+  replaced?: Track;
+}
+
+export interface RemoveResult {
+  track: Track;
+  /** It was the one playing (its turn had come since they asked), so it was skipped. */
+  wasPlaying: boolean;
 }
 
 export interface SkipResult {
@@ -46,6 +61,8 @@ interface GuildQueue {
   unsubscribe: Array<() => void>;
   /** When each track was queued. */
   addedAt: WeakMap<Track, number>;
+  /** For tracks put next in line ('next', 'now'): when the request that put them there was made. */
+  placedNext: WeakMap<Track, number>;
   /** When tracks[0]'s turn came, and when it started playing (undefined while it is still being opened). */
   currentSince: number;
   playingSince: number | undefined;
@@ -57,17 +74,32 @@ interface GuildQueue {
   starting: boolean;
 }
 
+/** How many of the songs still to come the situation note lists. */
+const DESCRIBED_SONGS = 12;
+
+/** A song as the assistant is told of it: its title, its id, and who asked for it. */
+export function labelled(track: Track): string {
+  const details = [track.id === undefined ? undefined : `id ${track.id}`, track.requestedBy].filter((detail) => detail !== undefined);
+  return `"${track.title}"${details.length > 0 ? ` (${details.join(', ')})` : ''}`;
+}
+
 /** Per-guild music queues. Used by both the slash commands and the assistant's music tools. */
 export class MusicService {
   private readonly queues = new Map<string, GuildQueue>();
   /** Per guild: settles once every song asked for so far has been queued (or has failed). */
   private readonly adding = new Map<string, Promise<void>>();
+  /** Per guild: when the queue was last cleared or stopped. Songs asked for before that and found after it are dropped. */
+  private readonly clearedAt = new Map<string, number>();
+  /** Per guild: the id given to the song queued last (see Track.id). */
+  private readonly lastId = new Map<string, number>();
 
   constructor(
     private readonly host: MusicHost,
     private readonly source: TrackSource,
     private readonly logger: Logger,
     private readonly clock: Clock = Date.now,
+    /** For shuffling: a number from 0 up to, not including, 1. */
+    private readonly random: () => number = Math.random,
   ) {}
 
   /**
@@ -75,32 +107,51 @@ export class MusicService {
    * song already queued since the person asked (someone else asked for it at the same time) isn't
    * queued again: that one is returned, with `alreadyQueued`. Songs asked for together are looked
    * up at the same time (each can take seconds), but go into the queue in the order they were asked for.
+   *
+   * With `when: 'next'` it goes straight after the song playing (several asked for at once keep their
+   * order there), and with 'now' it also takes over from the song playing. A song already waiting in
+   * the queue is moved up rather than queued twice.
    */
-  async play(guildId: string, voiceChannelId: string, query: string, request: MusicRequest = {}): Promise<PlayResult> {
+  async play(guildId: string, voiceChannelId: string, query: string, request: MusicRequest & { when?: PlayWhen } = {}): Promise<PlayResult> {
     const askedAt = request.requestedAt ?? this.clock();
     // Its place in line is taken now, before the lookup: it is queued once every song asked for before it has been.
     const before = this.adding.get(guildId) ?? Promise.resolve();
     let added!: () => void;
     const line = Promise.all([before, new Promise<void>((resolve) => (added = resolve))]).then(() => undefined);
     this.adding.set(guildId, line);
-    let queued: { result: PlayResult; queue: GuildQueue };
+    let queued: { result: PlayResult; queue: GuildQueue; start: boolean };
     try {
       const resolved = await this.source.resolve(query);
       await before;
       if (!resolved) throw new MusicError(`No results found for "${query}".`);
-      queued = await this.add(guildId, voiceChannelId, { ...resolved, requestedBy: request.by }, askedAt);
+      const track: Track = { ...resolved, requestedBy: request.by };
+      if (askedAt < (this.clearedAt.get(guildId) ?? -Infinity)) {
+        // Found too late: the queue was cleared, or the music stopped, after it was asked for.
+        this.discard(track);
+        throw new MusicError(`"${track.title}" wasn't added: the queue was cleared after it was asked for.`);
+      }
+      queued = await this.add(guildId, voiceChannelId, track, askedAt, request.when ?? 'last');
     } finally {
       added();
       if (this.adding.get(guildId) === line) this.adding.delete(guildId);
     }
-    const { result, queue } = queued;
+    const { result, queue, start } = queued;
     // Unless the queue is still busy opening a track that was skipped: it carries on with this one.
-    if (result.position === 0 && !result.alreadyQueued && !queue.starting) await this.startCurrent(guildId, queue);
+    if (start && !queue.starting) await this.startCurrent(guildId, queue);
     return result;
   }
 
-  /** Puts a found track at the end of the guild's queue (or finds it there already). */
-  private async add(guildId: string, voiceChannelId: string, track: Track, askedAt: number): Promise<{ result: PlayResult; queue: GuildQueue }> {
+  /**
+   * Puts a found track in the guild's queue, at the end or next in line (or finds it there
+   * already). `start` says it is first in an idle queue, so it has to be started.
+   */
+  private async add(
+    guildId: string,
+    voiceChannelId: string,
+    track: Track,
+    askedAt: number,
+    when: PlayWhen,
+  ): Promise<{ result: PlayResult; queue: GuildQueue; start: boolean }> {
     let output: MusicOutput;
     try {
       output = await this.host.ensureOutput(guildId, voiceChannelId);
@@ -114,17 +165,71 @@ export class MusicService {
       if (queue) this.dispose(guildId, queue);
       queue = this.createQueue(guildId, output);
     }
-    const { tracks, addedAt } = queue;
-    const same = tracks.findIndex((queued) => queued.url === track.url && (addedAt.get(queued) ?? -Infinity) > askedAt);
-    if (same >= 0) {
+    const { tracks, addedAt, placedNext } = queue;
+    const current = tracks[0];
+    // Where 'next' and 'now' put a song: after the song playing, and after any others the same
+    // request put there ("play A and B next" plays A, then B).
+    let position = 1;
+    while (position < tracks.length && placedNext.get(tracks[position]!) === askedAt) position++;
+    // The first of a request for 'now' takes over from the song playing; the rest follow it.
+    const takesOver =
+      when === 'now' && current !== undefined && position === 1 && placedNext.get(current) !== askedAt && queue.skipping !== current;
+    // Asked for twice at the same time (two people, or one reply calling twice): queued once. Unless
+    // this request wants it sooner than where the other one put it: then it moves up (below).
+    const same = tracks.findIndex(
+      (queued) => queued.url === track.url && ((addedAt.get(queued) ?? -Infinity) > askedAt || placedNext.get(queued) === askedAt),
+    );
+    if (same >= 0 && (when === 'last' || same <= (takesOver ? 0 : position))) {
       this.discard(track);
-      return { result: { track: tracks[same]!, position: same, alreadyQueued: true }, queue };
+      return { result: { track: tracks[same]!, position: Math.max(0, same - this.leaving(queue)), alreadyQueued: true }, queue, start: false };
     }
-    tracks.push(track);
-    addedAt.set(track, this.clock());
-    const position = tracks.length - 1;
-    if (position === 0) queue.currentSince = this.clock();
-    return { result: { track, position, alreadyQueued: false }, queue };
+    if (when === 'last' || current === undefined) {
+      tracks.push(this.numbered(guildId, track));
+      addedAt.set(track, this.clock());
+      if (when !== 'last') placedNext.set(track, askedAt);
+      const last = tracks.length - 1;
+      if (last === 0) queue.currentSince = this.clock();
+      return { result: { track, position: last, alreadyQueued: false }, queue, start: last === 0 };
+    }
+
+    // Waiting in the queue already: it moves up, rather than playing twice.
+    const waiting = tracks.findIndex((queued, index) => index >= position && queued.url === track.url);
+    let placed = track;
+    if (waiting >= 0) {
+      placed = tracks.splice(waiting, 1)[0]!;
+      this.discard(track);
+    } else {
+      this.numbered(guildId, track);
+      addedAt.set(track, this.clock());
+    }
+    tracks.splice(position, 0, placed);
+    placedNext.set(placed, askedAt);
+    // The song playing gives way; the queue then moves on to this one by itself (see leave).
+    if (takesOver) this.leave(queue, current, track.requestedBy);
+    return {
+      result: {
+        track: placed,
+        position: tracks.indexOf(placed) - this.leaving(queue),
+        alreadyQueued: false,
+        ...(waiting >= 0 ? { moved: true } : {}),
+        ...(takesOver ? { replaced: current } : {}),
+      },
+      queue,
+      start: false,
+    };
+  }
+
+  /** 1 while the song playing is on its way out (see leave): everything after it is then one place nearer. */
+  private leaving(queue: GuildQueue): number {
+    return queue.skipping !== undefined && queue.tracks[0] === queue.skipping ? 1 : 0;
+  }
+
+  /** Gives a track its id in this guild's queue. */
+  private numbered(guildId: string, track: Track): Track {
+    const id = (this.lastId.get(guildId) ?? 0) + 1;
+    this.lastId.set(guildId, id);
+    track.id = id;
+    return track;
   }
 
   /**
@@ -143,7 +248,13 @@ export class MusicService {
 
     const following = queue.tracks.splice(1, Math.max(0, Math.floor(request.songs ?? 1) - 1));
     for (const track of following) this.discard(track);
-    queue.lastSkip = { track: current, by: request.by };
+    this.leave(queue, current, request.by);
+    return { skipped: [current, ...following] };
+  }
+
+  /** Has the song playing (or being opened) give way to the next in the queue. */
+  private leave(queue: GuildQueue, current: Track, by: string | undefined): void {
+    queue.lastSkip = { track: current, by };
     if (queue.playingSince === undefined) {
       // Still being opened: it leaves the queue now, and startCurrent moves on when the opening ends.
       queue.tracks.shift();
@@ -154,7 +265,86 @@ export class MusicService {
       queue.skipping = current;
       queue.output.stop();
     }
-    return { skipped: [current, ...following] };
+  }
+
+  /**
+   * Moves a waiting song (by its id, see Track.id) to `position` among the songs still to
+   * come: 1 plays next, and anything past the end is last. Returns the song and where it is now.
+   */
+  move(guildId: string, id: number, position: number): { track: Track; position: number } {
+    const queue = this.requireQueue(guildId);
+    const from = this.indexOf(queue, id);
+    const track = queue.tracks[from]!;
+    if (from === 0) throw new MusicError(`"${track.title}" is the song playing now, so there is nowhere to move it.`);
+    queue.tracks.splice(from, 1);
+    const to = Math.max(1, Math.min(queue.tracks.length, Math.floor(position)));
+    queue.tracks.splice(to, 0, track);
+    return { track, position: to };
+  }
+
+  /** Takes a song (by its id) out of the queue. If its turn has come, it is skipped. */
+  remove(guildId: string, id: number, request: MusicRequest = {}): RemoveResult {
+    const queue = this.requireQueue(guildId);
+    const index = this.indexOf(queue, id);
+    const track = queue.tracks[index]!;
+    if (index === 0) {
+      if (queue.skipping !== track) this.leave(queue, track, request.by);
+      return { track, wasPlaying: true };
+    }
+    queue.tracks.splice(index, 1);
+    this.discard(track);
+    return { track, wasPlaying: false };
+  }
+
+  /** Puts the songs still to come in a random order. Returns them in their new order. */
+  shuffle(guildId: string): Track[] {
+    const queue = this.requireQueue(guildId);
+    const upcoming = queue.tracks.slice(1);
+    if (upcoming.length < 2) throw new MusicError(upcoming.length === 0 ? 'Nothing is queued after this song, so there is nothing to shuffle.' : 'Only one song is queued after this one, so there is nothing to shuffle.');
+    for (let i = upcoming.length - 1; i > 0; i--) {
+      const j = Math.floor(this.random() * (i + 1));
+      [upcoming[i], upcoming[j]] = [upcoming[j]!, upcoming[i]!];
+    }
+    queue.tracks.splice(1, upcoming.length, ...upcoming);
+    return upcoming;
+  }
+
+  /**
+   * Empties the queue but lets the song playing finish. Songs asked for before this and still
+   * being looked up are dropped too, when they are found. Returns how many were taken out.
+   */
+  clearUpcoming(guildId: string, request: MusicRequest = {}): number {
+    const queue = this.queues.get(guildId);
+    if ((!queue || queue.tracks.length === 0) && !this.adding.has(guildId)) throw new MusicError('There is no song playing.');
+    this.clearedAt.set(guildId, request.requestedAt ?? this.clock());
+    const cleared = queue ? queue.tracks.splice(1) : [];
+    for (const track of cleared) this.discard(track);
+    return cleared.length;
+  }
+
+  /** How loud music is in the guild's call, in percent of the default. */
+  volume(guildId: string): number {
+    return this.host.currentOutput(guildId)?.volume ?? DEFAULT_VOLUME;
+  }
+
+  /**
+   * Sets how loud music is in the call the bot is in, from now on (mid-song included) until the
+   * call ends: the next call starts at the default again. Returns what it was and what it is now.
+   */
+  setVolume(guildId: string, percent: number): { from: number; to: number } {
+    const output = this.host.currentOutput(guildId);
+    if (!output) throw new MusicError("I'm not in a voice channel, so there is no music volume to change.");
+    const from = output.volume;
+    const to = clampVolume(percent);
+    output.setVolume(to);
+    return { from, to };
+  }
+
+  /** Where the song with that id is in the queue. */
+  private indexOf(queue: GuildQueue, id: number): number {
+    const index = queue.tracks.findIndex((track) => track.id === id);
+    if (index < 0) throw new MusicError(`No song with id ${id} is in the queue: it may have finished, or been skipped or removed already.`);
+    return index;
   }
 
   pause(guildId: string): Track {
@@ -171,8 +361,16 @@ export class MusicService {
     return queue.tracks[0]!;
   }
 
-  stop(guildId: string): number {
-    const queue = this.requireQueue(guildId);
+  /**
+   * Stops the music and empties the queue. Songs asked for before this and still being looked up
+   * are dropped when they are found, instead of starting to play after the music was stopped.
+   */
+  stop(guildId: string, request: MusicRequest = {}): number {
+    const queue = this.queues.get(guildId);
+    const playing = queue !== undefined && queue.tracks.length > 0;
+    if (!playing && !this.adding.has(guildId)) throw new MusicError('There is no song playing.');
+    this.clearedAt.set(guildId, request.requestedAt ?? this.clock());
+    if (!playing) return 0;
     const cleared = queue.tracks.length;
     this.dispose(guildId, queue);
     queue.output.stop();
@@ -186,18 +384,28 @@ export class MusicService {
     return { state: queue.output.state, current: queue.tracks[0], upcoming: queue.tracks.slice(1) };
   }
 
-  /** One-line description of what's playing, for the assistant's situation note. */
+  /**
+   * What's playing and what is queued, on one line, for the assistant's situation note: each song
+   * with its id, so the assistant can say which one to move or remove.
+   */
   describe(guildId: string): string {
     const { state, current, upcoming } = this.status(guildId);
-    if (!current) return 'nothing playing';
-    const more = upcoming.length > 0 ? ` (${upcoming.length} more queued)` : '';
-    return `${state === 'paused' ? 'paused' : 'playing'} "${current.title}"${more}`;
+    const volume = this.volume(guildId);
+    const loudness = volume === DEFAULT_VOLUME ? '' : `; volume ${volume}%`;
+    if (!current) return `nothing playing${loudness}`;
+    const listed = upcoming.slice(0, DESCRIBED_SONGS).map((track, index) => `${index + 1}. ${labelled(track)}`);
+    if (upcoming.length > DESCRIBED_SONGS) listed.push(`and ${upcoming.length - DESCRIBED_SONGS} more`);
+    const next = upcoming.length > 0 ? `; up next: ${listed.join(', ')}` : '; nothing queued after it';
+    return `${state === 'paused' ? 'paused' : 'playing'} ${labelled(current)}${next}${loudness}`;
   }
 
   /** Called by the host when the guild's voice connection goes away. */
   detach(guildId: string): void {
     const queue = this.queues.get(guildId);
     if (queue) this.dispose(guildId, queue);
+    // The next call starts afresh.
+    this.clearedAt.delete(guildId);
+    this.lastId.delete(guildId);
   }
 
   private createQueue(guildId: string, output: MusicOutput): GuildQueue {
@@ -206,6 +414,7 @@ export class MusicService {
       tracks: [],
       unsubscribe: [],
       addedAt: new WeakMap(),
+      placedNext: new WeakMap(),
       currentSince: this.clock(),
       playingSince: undefined,
       skipping: undefined,

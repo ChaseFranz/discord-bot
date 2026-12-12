@@ -59,9 +59,16 @@ describe('native tools', () => {
 
 describe('music and voice tools', () => {
   let state: 'idle' | 'playing' | 'paused' = 'idle';
+  let volume = 100;
   const output: MusicOutput = {
     get state() {
       return state;
+    },
+    get volume() {
+      return volume;
+    },
+    setVolume: (percent) => {
+      volume = percent;
     },
     play: () => {
       state = 'playing';
@@ -74,7 +81,7 @@ describe('music and voice tools', () => {
     onIdle: () => () => undefined,
     onError: () => () => undefined,
   };
-  const host: MusicHost = { ensureOutput: async () => output, queueFinished: () => undefined };
+  const host: MusicHost = { ensureOutput: async () => output, currentOutput: () => output, queueFinished: () => undefined };
   const music = new MusicService(
     host,
     { resolve: async (q) => ({ title: q, url: `https://yt/${q}` }), open: async () => Readable.from(['x']) },
@@ -91,15 +98,21 @@ describe('music and voice tools', () => {
   it('answers every music tool with "turned off" while music is off, without touching the player', async () => {
     let played = false;
     const idle = new MusicService(
-      { ensureOutput: async () => { throw new Error('should not join'); }, queueFinished: () => undefined },
+      { ensureOutput: async () => { throw new Error('should not join'); }, currentOutput: () => undefined, queueFinished: () => undefined },
       { resolve: async () => ((played = true), null), open: async () => Readable.from(['x']) },
       silentLogger(),
     );
     const off = createMusicToolProvider(idle, { enabled: false });
     const names = off.listTools().map((definition) => definition.name);
     expect(names).toEqual(tools.listTools().map((definition) => definition.name));
+    const inputs: Record<string, unknown> = {
+      play_music: { query: 'jelly fish jam' },
+      move_track: { song: 1, position: 1 },
+      remove_track: { song: 1 },
+      set_music_volume: { percent: 50 },
+    };
     for (const name of names) {
-      const result = await off.callTool(name, name === 'play_music' ? { query: 'jelly fish jam' } : {}, context());
+      const result = await off.callTool(name, inputs[name] ?? {}, context());
       expect(result).toEqual({ content: expect.stringContaining('Music is turned off for now.'), isError: true });
     }
     expect(played).toBe(false);
@@ -119,12 +132,14 @@ describe('music and voice tools', () => {
       },
       pause: () => false,
       resume: () => false,
+      volume: 100,
+      setVolume: () => undefined,
       onIdle: (listener) => ((idle = listener), () => undefined),
       onError: () => () => undefined,
     };
     let now = 1_000_000;
     const songs = new MusicService(
-      { ensureOutput: async () => player, queueFinished: () => undefined },
+      { ensureOutput: async () => player, currentOutput: () => player, queueFinished: () => undefined },
       { resolve: async (q) => ({ title: q, url: `https://yt/${q}` }), open: async () => Readable.from(['x']) },
       silentLogger(),
       () => now,
@@ -156,7 +171,183 @@ describe('music and voice tools', () => {
   it('returns expected failures as tool errors', async () => {
     expect(await tools.callTool('pause_music', {}, context())).toEqual({ content: 'Paused "jazz".' });
     expect(await tools.callTool('pause_music', {}, context())).toEqual({ content: 'The music is already paused.', isError: true });
-    expect((await tools.callTool('get_music_queue', {}, context())).content).toContain('Paused: jazz');
+    expect((await tools.callTool('get_music_queue', {}, context())).content).toBe('Paused: "jazz" (id 1, Alice)\nNothing else queued.\nMusic volume: 100%.');
+  });
+
+  describe('changing the queue and the volume', () => {
+    let now: number;
+    let volume: number;
+    let inCall: boolean;
+    let played: string[];
+    /** Set to make lookups wait: lets one go, found, with its query. */
+    let finding: Map<string, () => void> | undefined;
+    let music: ReturnType<typeof createMusicToolProvider>;
+
+    beforeEach(async () => {
+      now = 1_000_000;
+      volume = 100;
+      inCall = true;
+      played = [];
+      finding = undefined;
+      let playing = 'idle' as 'idle' | 'playing';
+      let idle: () => void = () => undefined;
+      const player: MusicOutput = {
+        get state() {
+          return playing;
+        },
+        get volume() {
+          return volume;
+        },
+        setVolume: (percent) => void (volume = percent),
+        play: (stream) => {
+          played.push(String(stream.read()));
+          playing = 'playing';
+        },
+        stop: () => {
+          const was = playing;
+          playing = 'idle';
+          if (was !== 'idle') idle();
+        },
+        pause: () => false,
+        resume: () => false,
+        onIdle: (listener) => ((idle = listener), () => undefined),
+        onError: () => () => undefined,
+      };
+      const songs = new MusicService(
+        { ensureOutput: async () => player, currentOutput: () => (inCall ? player : undefined), queueFinished: () => undefined },
+        {
+          resolve: (query) => {
+            const found = { title: query, url: `https://yt/${query}` };
+            return finding ? new Promise((resolve) => finding!.set(query, () => resolve(found))) : Promise.resolve(found);
+          },
+          open: async (track) => Readable.from([track.title]),
+        },
+        silentLogger(),
+        () => now,
+        // The shuffle always draws the first.
+        () => 0,
+      );
+      music = createMusicToolProvider(songs);
+      for (const [song, who] of [['jazz', 'Alice'], ['blues', 'Bob'], ['funk', 'Cara'], ['soul', 'Alice']]) {
+        await music.callTool('play_music', { query: song }, context({ requestedAt: now, userDisplayName: who }));
+      }
+      now += 60_000;
+    });
+
+    const call = (name: string, input: unknown = {}, who = 'Alice') => music.callTool(name, input, context({ requestedAt: now, userDisplayName: who }));
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+    const queue = async () => (await call('get_music_queue')).content;
+
+    it('lists the queue with each song\'s id and who asked for it', async () => {
+      expect(await queue()).toBe(
+        'Now playing: "jazz" (id 1, Alice)\nUp next:\n1. "blues" (id 2, Bob)\n2. "funk" (id 3, Cara)\n3. "soul" (id 4, Alice)\nMusic volume: 100%.',
+      );
+    });
+
+    it('plays songs next, in the order they were asked for', async () => {
+      const [rock, pop] = await Promise.all(['rock', 'pop'].map((query) => call('play_music', { query, when: 'next' })));
+      expect(rock).toEqual({ content: 'Added "rock" to the queue at position 1: it plays next.' });
+      expect(pop).toEqual({ content: 'Added "pop" to the queue at position 2, after the others asked for with it.' });
+      expect(await queue()).toContain('Up next:\n1. "rock" (id 5, Alice)\n2. "pop" (id 6, Alice)\n3. "blues" (id 2, Bob)');
+      expect(played).toEqual(['jazz']);
+    });
+
+    it('plays a song now, in place of the one playing', async () => {
+      expect(await call('play_music', { query: 'rock', when: 'now' }, 'Bob')).toEqual({
+        content: 'Now playing "rock" (https://yt/rock), in place of "jazz".',
+      });
+      await tick();
+      expect(played).toEqual(['jazz', 'rock']);
+      expect(await queue()).toContain('Now playing: "rock" (id 5, Bob)\nUp next:\n1. "blues" (id 2, Bob)');
+    });
+
+    it('moves a song that is already waiting up when it is asked for next or now', async () => {
+      expect(await call('play_music', { query: 'soul', when: 'next' })).toEqual({
+        content: '"soul" was already waiting in the queue, so it was moved up to position 1: it plays next.',
+      });
+      now += 1_000;
+      expect(await call('play_music', { query: 'funk', when: 'now' })).toEqual({
+        content: '"funk" was waiting in the queue: it\'s playing now, in place of "jazz".',
+      });
+      await tick();
+      expect(await queue()).toBe('Now playing: "funk" (id 3, Cara)\nUp next:\n1. "soul" (id 4, Alice)\n2. "blues" (id 2, Bob)\nMusic volume: 100%.');
+    });
+
+    it('rejects a place in the queue it does not know', async () => {
+      const result = await call('play_music', { query: 'rock', when: 'soon' });
+      expect(result.isError).toBe(true);
+      expect(result.content).toContain('when');
+    });
+
+    it('moves a song by its id, and says where it went', async () => {
+      expect(await call('move_track', { song: 4, position: 1 })).toEqual({ content: 'Moved "soul" (id 4, Alice) to the front of the queue: it plays next.' });
+      expect(await call('move_track', { song: 4, position: 2 })).toEqual({ content: 'Moved "soul" (id 4, Alice) to position 2 of 3.' });
+      expect(await call('move_track', { song: 2, position: 50 })).toEqual({ content: 'Moved "blues" (id 2, Bob) to the end of the queue.' });
+      expect(await queue()).toContain('Up next:\n1. "soul" (id 4, Alice)\n2. "funk" (id 3, Cara)\n3. "blues" (id 2, Bob)');
+      expect(await call('move_track', { song: 1, position: 2 })).toEqual({
+        content: '"jazz" is the song playing now, so there is nowhere to move it.',
+        isError: true,
+      });
+      expect(await call('move_track', { song: 9, position: 1 })).toEqual({
+        content: "No song with id 9 is in the queue: it may have finished, or been skipped or removed already.",
+        isError: true,
+      });
+      // A title is not an id: it has to look the id up.
+      expect((await call('move_track', { song: 'soul', position: 1 })).isError).toBe(true);
+    });
+
+    it('removes a song by its id, and skips it if it is the one playing', async () => {
+      expect(await call('remove_track', { song: 3 })).toEqual({ content: 'Removed "funk" from the queue.' });
+      expect(await call('remove_track', { song: 3 })).toMatchObject({ isError: true, content: expect.stringContaining('No song with id 3 is in the queue') });
+      expect(await call('remove_track', { song: 1 })).toEqual({ content: '"jazz" had started playing by then, so it was skipped.' });
+      await tick();
+      expect(await queue()).toBe('Now playing: "blues" (id 2, Bob)\nUp next:\n1. "soul" (id 4, Alice)\nMusic volume: 100%.');
+    });
+
+    it('shuffles the queue and says what comes next now', async () => {
+      expect(await call('shuffle_queue')).toEqual({
+        content: 'Shuffled the 3 songs in the queue. Now up next: 1. "funk" (id 3, Cara), 2. "soul" (id 4, Alice), 3. "blues" (id 2, Bob).',
+      });
+      await call('remove_track', { song: 3 });
+      await call('remove_track', { song: 4 });
+      expect(await call('shuffle_queue')).toEqual({ content: 'Only one song is queued after this one, so there is nothing to shuffle.', isError: true });
+    });
+
+    it('clears the queue and leaves the song playing', async () => {
+      expect(await call('clear_queue')).toEqual({ content: 'Cleared 3 songs from the queue. "jazz" plays on.' });
+      expect(await call('clear_queue')).toEqual({ content: 'Nothing was waiting in the queue. "jazz" plays on.' });
+      expect(await queue()).toBe('Now playing: "jazz" (id 1, Alice)\nNothing else queued.\nMusic volume: 100%.');
+      expect(played).toEqual(['jazz']);
+    });
+
+    it('stops songs that were still being looked up, and tells the model they were not added', async () => {
+      await call('stop_music');
+      finding = new Map();
+      const asked = call('play_music', { query: 'rock' });
+      now += 2_000;
+      expect(await call('stop_music')).toEqual({ content: "Stopped: the songs that were still being looked up won't be played." });
+      finding.get('rock')!();
+      expect(await asked).toEqual({ content: '"rock" wasn\'t added: the queue was cleared after it was asked for.', isError: true });
+      expect(played).toEqual(['jazz']);
+      expect(await call('stop_music')).toEqual({ content: 'There is no song playing.', isError: true });
+    });
+
+    it('sets the music volume within its limits, and says what it was', async () => {
+      expect(await call('set_music_volume', { percent: 80 })).toEqual({ content: 'The music volume is now 80% (it was 100%).' });
+      expect(volume).toBe(80);
+      expect(await call('set_music_volume', { percent: 80 })).toEqual({ content: 'The music volume was already 80%.' });
+      expect(await call('set_music_volume', { percent: 500 })).toEqual({ content: 'The music volume is now 200%, the highest it goes (it was 80%).' });
+      expect(await call('set_music_volume', { percent: 0 })).toEqual({ content: 'The music volume is now 10%, the lowest it goes (it was 200%).' });
+      expect(await call('set_music_volume', { percent: 5 })).toEqual({ content: 'The music volume was already 10%, the lowest it goes.' });
+      expect(await queue()).toContain('Music volume: 10%.');
+      expect((await call('set_music_volume', { percent: 'louder' })).isError).toBe(true);
+
+      inCall = false;
+      expect(await call('set_music_volume', { percent: 50 })).toEqual({
+        content: "I'm not in a voice channel, so there is no music volume to change.",
+        isError: true,
+      });
+    });
   });
 
   it('stop_speaking flags the turn silent and stops speech', async () => {
