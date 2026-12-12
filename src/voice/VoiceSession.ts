@@ -18,6 +18,7 @@ import type { GuildMember, VoiceBasedChannel } from 'discord.js';
 import type { Logger } from '../logging/logger.js';
 import { describeError } from '../logging/logger.js';
 import type { MusicOutput } from '../music/types.js';
+import { DEFAULT_VOLUME, clampVolume, volumeDb } from '../music/volume.js';
 import type { SpeechToText, TextToSpeech } from '../speech/ports.js';
 import type { UsageMeter } from '../usage/UsageService.js';
 import type { Clock } from '../util/time.js';
@@ -489,9 +490,19 @@ export class VoiceSession {
     const loudness = this.deps.musicLoudness;
     // The channel the bot is in when a song starts (it can be moved), for that channel's bitrate.
     const channel = () => this.currentChannel;
+    const mixer = this.mixer;
+    // For this call only: the next one starts at the default again.
+    let volume = DEFAULT_VOLUME;
     return {
       get state() {
         return arbiter.reportedState();
+      },
+      get volume() {
+        return volume;
+      },
+      setVolume(percent: number) {
+        volume = clampVolume(percent);
+        mixer.setMusicVolume(volumeDb(volume));
       },
       play(stream: Readable) {
         arbiter.trackChanged();

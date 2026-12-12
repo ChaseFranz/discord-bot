@@ -8,6 +8,7 @@ Nimbus is an Alexa-style assistant for your Discord voice calls, powered by Clau
 - An **MCP memory server** gives Claude tools to search and read past voice conversations, short recaps of past calls, and each person's own history. Old context is fetched when it's needed instead of always being stuffed into the prompt.
 - **Reminders and timers**, said out loud in the call or posted as a mention ("Nimbus, remind us at 9 to start the raid").
 - **Music** from YouTube, by slash command or by voice ("Nimbus, play some lo-fi"). When someone says "Nimbus", the music turns down (12 dB, `MUSIC_DUCKING`; `off` pauses it instead) and stays down while Nimbus listens and answers, then comes back up. Every song is played as loud as Nimbus's voice (`MUSIC_LOUDNESS`, -22 LUFS by default; `off` plays songs as they come). As YouTube serves them, a pop song is often 15 dB louder than the voice and solo piano about level with it, so each is evened out as it plays. Songs are sent at the voice channel's own bitrate setting (64 kbps unless the server changed it; up to 384 kbps on boosted servers), so raising a channel's bitrate in Discord raises the music's quality too. On AWS, where YouTube won't serve the bot, a small [music helper](helper/README.md) that someone runs on their own computer fetches it.
+- **Queue and volume control**, by voice or slash command. "Nimbus, play Thunderstruck next", "put that on instead", "move the Queen one up", "take that one off", "shuffle the queue", "clear the queue but keep this song", "turn the music down a bit", "20% quieter". Anyone in the call can change the queue, whoever asked for the songs. The volume is for everyone in the call: 100% is the normal level, 50% sounds about half as loud and 200% about twice as loud, and it goes from 10% to 200%. Music that is turned up is held just under full scale instead of distorting, and it never gets louder than usual while Nimbus is talking over it. The volume goes back to 100% when the call ends.
 - **Web search** for anything recent (news, scores, prices, weather).
 - **Privacy and cost controls**: everyone chooses what gets transcribed with `/privacy`, and a daily spending cap (default $5) with `/usage` keeps the bill predictable.
 
@@ -162,12 +163,16 @@ npm run smoke -- --aws        # AWS only
 | `/customize style:` | Default, Casual, Formal, Humorous or Sarcastic, for text and voice. |
 | `/reset` | Deletes your conversation (asks for confirmation). Long-term notes stay; see `/memories`. |
 | `/memories` | Shows only you what Nimbus remembers about you, with options to forget one note or everything. |
-| `/play query:` | Plays a YouTube URL or search; queues if something is playing. |
-| `/skip` `/pause` `/resume` `/stop` `/queue` | Music controls. |
+| `/play query: when:` | Plays a YouTube URL or search. If something is playing, the song goes to the end of the queue. With `when:` it goes Next (straight after the current song) or Now (in place of the current song). A song that is already waiting is moved up, not queued twice. |
+| `/skip` `/pause` `/resume` `/stop` | Music controls. `/stop` also clears the queue. |
+| `/queue show` | Shows what is playing, what is queued and who asked for each song. (Discord has no plain `/queue` once a command has parts, so it is `/queue show` now.) |
+| `/queue move from: to:` `/queue remove position:` | Moves or removes a queued song, by its place in `/queue show`. `to: 1` plays it next. |
+| `/queue shuffle` `/queue clear` | Mixes up the queued songs, or empties the queue. The current song plays on. |
+| `/volume percent:` | Sets how loud the music is for everyone in the call: 10 to 200, where 100 is normal. Without an option, shows it. Back to 100 when the call ends. |
 | `/musichelper` | On AWS: shows who is running a [music helper](helper/README.md) and gives you the line that sets up your own, with your code in it. Shown only to you. |
 | `/help` | Lists commands. |
 
-By voice: "Nimbus, play Bohemian Rhapsody", "Nimbus, skip this", "Nimbus, what did Alex say about the game?", "Nimbus, what's the weather tomorrow?", "Nimbus, remind me in 10 minutes to take the pizza out", "Nimbus, stop", "Nimbus, you can go now" (it says goodbye and leaves the call).
+By voice: "Nimbus, play Bohemian Rhapsody", "Nimbus, play Thunderstruck next", "Nimbus, skip this", "Nimbus, move my song up", "Nimbus, turn the music down a bit", "Nimbus, what did Alex say about the game?", "Nimbus, what's the weather tomorrow?", "Nimbus, remind me in 10 minutes to take the pizza out", "Nimbus, stop", "Nimbus, you can go now" (it says goodbye and leaves the call).
 
 ### Talking to Nimbus
 

@@ -8,7 +8,7 @@ import { chatCommand } from '../discord/commands/chat.js';
 import { customizeCommand } from '../discord/commands/customize.js';
 import { helpCommand } from '../discord/commands/help.js';
 import { memoriesCommand, memoriesComponents } from '../discord/commands/memories.js';
-import { pauseCommand, playCommand, queueCommand, resumeCommand, skipCommand, stopCommand } from '../discord/commands/music.js';
+import { pauseCommand, playCommand, queueCommand, resumeCommand, skipCommand, stopCommand, volumeCommand } from '../discord/commands/music.js';
 import { musicHelperCommand } from '../discord/commands/musichelper.js';
 import { privacyCommand } from '../discord/commands/privacy.js';
 import { resetButtons, resetCommand } from '../discord/commands/reset.js';
@@ -152,6 +152,7 @@ export function allCommands(): { commands: BotCommand[]; components: ComponentHa
       queueCommand,
       pauseCommand,
       resumeCommand,
+      volumeCommand,
       musicHelperCommand,
     ],
     components: [resetButtons, memoriesComponents],

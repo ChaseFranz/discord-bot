@@ -61,7 +61,9 @@ function commandContext(interaction: ChatInputCommandInteraction<'cached'>, ephe
     requestedAt: interaction.createdTimestamp,
     channelId: interaction.channelId,
     channelName: interaction.channel?.name,
+    subcommand: interaction.options.getSubcommand(false),
     string: (name) => interaction.options.getString(name),
+    integer: (name) => interaction.options.getInteger(name),
     editReply: async (reply) => {
       await interaction.editReply(toApiBody(reply));
     },
