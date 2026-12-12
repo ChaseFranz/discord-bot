@@ -18,6 +18,11 @@ export interface ToolDefinition {
    * they were called. Not sent to the model.
    */
   parallel?: boolean;
+  /**
+   * A call usually takes seconds (finding a song), so in a voice call people should hear something
+   * before it runs. Not sent to the model.
+   */
+  slow?: boolean;
 }
 
 export interface ToolResult {

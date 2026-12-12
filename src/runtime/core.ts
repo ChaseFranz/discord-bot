@@ -47,7 +47,7 @@ export function buildRoutes(config: AppConfig): Record<'text' | 'voice', Assista
       effort: config.claude.chat.effort,
       thinking: config.claude.chat.thinking,
       maxTokens: 16_000,
-      timeoutMs: 5 * 60_000,
+      requestTimeoutMs: 5 * 60_000,
       webSearchMaxUses: search ? 5 : undefined,
     },
     voice: {
@@ -55,7 +55,8 @@ export function buildRoutes(config: AppConfig): Record<'text' | 'voice', Assista
       effort: config.claude.voice.effort,
       thinking: config.claude.voice.thinking,
       maxTokens: 8_000,
-      timeoutMs: 60_000,
+      // A call can't wait long for anyone; a turn whose songs take a while to find is fine (see AssistantRoute).
+      requestTimeoutMs: 30_000,
       webSearchMaxUses: search ? 2 : undefined,
     },
   };

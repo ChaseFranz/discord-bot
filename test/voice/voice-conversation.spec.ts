@@ -1,5 +1,5 @@
 import type { CallTurnReply, CallTurnRequest } from '../../src/assistant/Assistant.js';
-import { BudgetExceededError, TurnTimeoutError } from '../../src/assistant/Assistant.js';
+import { BudgetExceededError, RequestTimeoutError } from '../../src/assistant/Assistant.js';
 import type { CallMark } from '../../src/assistant/CallConversation.js';
 import type { MusicStatus } from '../../src/music/types.js';
 import type { ConversationMessage, PrivacyLevel } from '../../src/storage/ports.js';
@@ -8,7 +8,7 @@ import { SqliteTranscriptRepository } from '../../src/storage/sqlite/SqliteTrans
 import { KeywordDetector } from '../../src/voice/keywordDetection.js';
 import { openReplySpeech } from '../../src/voice/ReplySpeech.js';
 import { SpeechQueue, type AudioSink } from '../../src/voice/SpeechQueue.js';
-import { VoiceConversationService, type VoiceConversationDeps } from '../../src/voice/VoiceConversationService.js';
+import { ON_IT, VoiceConversationService, type VoiceConversationDeps } from '../../src/voice/VoiceConversationService.js';
 import type { VoiceSession } from '../../src/voice/VoiceSession.js';
 import { fakeClock, settle, silentLogger } from '../helpers.js';
 
@@ -78,7 +78,7 @@ const saysItWasToldToStop = (): Script => async (request, mark) => {
 };
 /** Told to leave: it calls leave_call, then says goodbye (or nothing). */
 const saysGoodbyeAndLeaves = (...pieces: string[]): Script => async (request, mark) => {
-  request.onToolCall?.('leave_call');
+  request.onToolCall?.('leave_call', { slow: false });
   for (const piece of pieces) request.onText?.(piece);
   request.signal?.throwIfAborted();
   request.conversation.reply(mark, [...toolCall('leave_call'), ...(pieces.length > 0 ? spoken(pieces.join('')) : [])]);
@@ -96,7 +96,7 @@ function gated(then: Script, options: { acts?: boolean } = {}): { script: Script
   let open!: () => void;
   const gate = new Promise<void>((resolve) => (open = resolve));
   const script: Script = async (request, mark) => {
-    if (options.acts) request.onToolCall?.('set_reminder');
+    if (options.acts) request.onToolCall?.('set_reminder', { slow: false });
     await Promise.race([gate, whenAborted(request.signal)]);
     request.signal?.throwIfAborted();
     return then(request, mark);
@@ -464,10 +464,10 @@ describe('VoiceConversationService', () => {
     });
 
     it('keeps the apology on record once it has been said, so the next turn knows', async () => {
-      scripts.push(fails(new TurnTimeoutError(60_000, 10)));
+      scripts.push(fails(new RequestTimeoutError(30_000, 10)));
       await hears('u-alice', 'Nimbus, queue up ten more songs');
       // A time limit is named as one, without a stack that would only point at the turn loop.
-      expect(logged).toContain('Assistant failed to answer Alice: TurnTimeoutError: The turn ran past its 60 s limit, after 10 tool calls.');
+      expect(logged).toContain('Assistant failed to answer Alice: RequestTimeoutError: Claude took longer than 30 s to answer, after 10 tool calls this turn.');
       expect(await lines()).toEqual(['Alice: Nimbus, queue up ten more songs']);
       await clipEnds();
       expect((await lines()).at(-1)).toBe('*Nimbus: Sorry, something went wrong on my end.');
@@ -494,7 +494,8 @@ describe('VoiceConversationService', () => {
       let found!: () => void;
       scripts.push(async (request, mark) => {
         request.onText?.('Yeah, some Creed.');
-        request.onToolCall?.('play_music');
+        request.onToolCall?.('play_music', { slow: true });
+        request.onToolCall?.('play_music', { slow: true });
         // Finding the songs takes a few seconds.
         await new Promise<void>((resolve) => (found = resolve));
         request.onText?.('All five are in.');
@@ -507,6 +508,40 @@ describe('VoiceConversationService', () => {
       await settle();
       await clipEnds();
       expect(played()).toEqual(['Yeah, some Creed.', 'All five are in.']);
+    });
+
+    it('says it is on it when it starts finding a song without having said anything, and only once', async () => {
+      let found!: () => void;
+      scripts.push(async (request, mark) => {
+        request.onToolCall?.('play_music', { slow: true });
+        request.onToolCall?.('play_music', { slow: true });
+        await new Promise<void>((resolve) => (found = resolve));
+        request.onText?.('Blink, good call.');
+        request.conversation.reply(mark, spoken('Blink, good call.'));
+        return answer('Blink, good call.');
+      });
+      await hears('u-cara', 'Nimbus, play some Blink 182');
+      expect(played()).toEqual([ON_IT]);
+      found();
+      await settle();
+      await clipEnds();
+      expect(played()).toEqual([ON_IT, 'Blink, good call.']);
+    });
+
+    it('says nothing extra before a quick tool', async () => {
+      let done!: () => void;
+      scripts.push(async (request, mark) => {
+        request.onToolCall?.('skip_track', { slow: false });
+        await new Promise<void>((resolve) => (done = resolve));
+        request.onText?.('Skipped.');
+        request.conversation.reply(mark, spoken('Skipped.'));
+        return answer('Skipped.');
+      });
+      await hears('u-cara', 'Nimbus, skip');
+      expect(played()).toEqual([]);
+      done();
+      await settle();
+      expect(played()).toEqual(['Skipped.']);
     });
 
     it('ignores other bots', async () => {

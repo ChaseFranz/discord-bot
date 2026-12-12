@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {
   Assistant,
   BudgetExceededError,
-  TurnTimeoutError,
+  RequestTimeoutError,
   type AssistantRoute,
   type CallAsker,
   type CallTurnRequest,
@@ -55,11 +55,14 @@ class BrokenStream {
  * Scripted stand-in for client.beta.messages: returns queued responses and records requests.
  * Text blocks of a scripted response are streamed to 'text' listeners before it resolves.
  */
+/** A response that never comes: the request waits until it is aborted, as the SDK's would. */
+const HANGS = Symbol('hangs');
+
 class FakeMessages implements MessagesApi {
   readonly requests: Params[] = [];
-  private readonly queue: Array<BetaMessage | Error | BrokenStream> = [];
+  private readonly queue: Array<BetaMessage | Error | BrokenStream | typeof HANGS> = [];
 
-  enqueue(...responses: Array<BetaMessage | Error | BrokenStream>): this {
+  enqueue(...responses: Array<BetaMessage | Error | BrokenStream | typeof HANGS>): this {
     this.queue.push(...responses);
     return this;
   }
@@ -76,6 +79,12 @@ class FakeMessages implements MessagesApi {
       finalMessage: async () => {
         if (!next) throw new Error('FakeMessages: no scripted response left');
         if (options?.signal?.aborted) throw new Anthropic.APIUserAbortError();
+        if (next === HANGS) {
+          const signal = options?.signal;
+          if (!signal) throw new Error('FakeMessages: a request that hangs needs a signal');
+          await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+          throw new Anthropic.APIUserAbortError();
+        }
         if (next instanceof Error) throw next;
         if (next instanceof BrokenStream) {
           for (const listener of listeners) listener(next.partialText);
@@ -91,8 +100,8 @@ class FakeMessages implements MessagesApi {
 }
 
 const routes: Record<'text' | 'voice', AssistantRoute> = {
-  text: { model: 'claude-opus-5-5', effort: 'medium', thinking: true, maxTokens: 16_000, timeoutMs: 10_000, webSearchMaxUses: 5 },
-  voice: { model: 'claude-haiku-5-5', effort: 'low', thinking: true, maxTokens: 8_000, timeoutMs: 10_000, webSearchMaxUses: 2 },
+  text: { model: 'claude-opus-5-5', effort: 'medium', thinking: true, maxTokens: 16_000, requestTimeoutMs: 10_000, webSearchMaxUses: 5 },
+  voice: { model: 'claude-haiku-5-5', effort: 'low', thinking: true, maxTokens: 8_000, requestTimeoutMs: 10_000, webSearchMaxUses: 2 },
 };
 
 const scope = { guildId: 'g1', userId: 'alice' };
@@ -809,7 +818,7 @@ describe('Assistant', () => {
           tools: new ToolRegistry([
             new NativeToolProvider('test', [
               defineTool({
-                name: 'fetch', description: 'Fetch.', input: z.object({ what: z.string() }), parallel: true,
+                name: 'fetch', description: 'Fetch.', input: z.object({ what: z.string() }), parallel: true, slow: true,
                 run: async ({ what }) => {
                   events.push(`start ${what}`);
                   await new Promise<void>((resolve) => pending.set(what, resolve));
@@ -875,21 +884,43 @@ describe('Assistant', () => {
         await finish('a');
         expect((await reply).text).toBe('Sure, one sec.\n\nGot it.');
       });
+
+      it('tells the call which tools are about to run, and which of them take a while', async () => {
+        const { assistant, finish } = withSlowFetch();
+        call.hear(line('alice', 'Alice', 'Nimbus, get a, then note it'));
+        fake.enqueue(
+          haiku(
+            [
+              { type: 'tool_use', id: 'tu_1', name: 'fetch', input: { what: 'a' } },
+              { type: 'tool_use', id: 'tu_2', name: 'note', input: {} },
+            ],
+            'tool_use',
+          ),
+          says('Done.'),
+        );
+        const started: Array<[string, boolean]> = [];
+        const reply = assistant.respondInCall(callTurn(call, [ALICE], { onToolCall: (name, { slow }) => started.push([name, slow]) }));
+        await finish('a');
+        await reply;
+        expect(started).toEqual([
+          ['fetch', true],
+          ['note', false],
+        ]);
+      });
     });
 
     describe('running out of time', () => {
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-      /** A call turn with a 30 ms limit, whose one tool takes 60 ms (and does `during` first). */
-      const slow = (during: () => void = () => undefined) =>
+      /** A call turn whose requests to Claude may take 30 ms each, and whose one tool takes 60 ms. */
+      const slow = () =>
         new Assistant({
           messages: fake, conversations, settings, logger: silentLogger(), clock: fakeClock(), assistantName: 'Nimbus', timeZone: 'UTC',
-          routes: { text: routes.text, voice: { ...routes.voice, timeoutMs: 30 } },
+          routes: { text: routes.text, voice: { ...routes.voice, requestTimeoutMs: 30 } },
           tools: new ToolRegistry([
             new NativeToolProvider('test', [
               defineTool({
                 name: 'act', description: 'Act.', input: z.object({}),
                 run: async () => {
-                  during();
                   await sleep(60);
                   return 'Queued.';
                 },
@@ -898,13 +929,19 @@ describe('Assistant', () => {
           ]),
         });
 
-      it('names the time limit, rather than calling it an abort, and keeps the tools that ran on record', async () => {
+      it('limits each request to Claude, not the turn: tools may take longer than that', async () => {
         call.hear(line('alice', 'Alice', 'Nimbus, queue up ten songs'));
         fake.enqueue(uses('act'), says('All queued.'));
+        expect(await slow().respondInCall(callTurn(call, [ALICE]))).toMatchObject({ text: 'All queued.' });
+      });
+
+      it('names a request that ran out of time, rather than calling it an abort, and keeps the tools that ran on record', async () => {
+        call.hear(line('alice', 'Alice', 'Nimbus, queue up ten songs'));
+        fake.enqueue(uses('act'), HANGS);
         const failure = await slow().respondInCall(callTurn(call, [ALICE])).catch((error: unknown) => error);
 
-        expect(failure).toBeInstanceOf(TurnTimeoutError);
-        expect(failure).toMatchObject({ limitMs: 30, toolCalls: 1, message: 'The turn ran past its 0.03 s limit, after 1 tool call.' });
+        expect(failure).toBeInstanceOf(RequestTimeoutError);
+        expect(failure).toMatchObject({ limitMs: 30, toolCalls: 1, message: 'Claude took longer than 0.03 s to answer, after 1 tool call this turn.' });
         // What the SDK reported is kept as the cause.
         expect((failure as Error).cause).toBeInstanceOf(Anthropic.APIUserAbortError);
         expect(call.messages().slice(1)).toEqual([
@@ -913,16 +950,14 @@ describe('Assistant', () => {
         ]);
       });
 
-      it('still reports a cancelled turn as cancelled, even once the limit has passed too', async () => {
+      it('still reports a cancelled request as cancelled', async () => {
         const stop = new AbortController();
-        call.hear(line('alice', 'Alice', 'Nimbus, queue up ten songs'));
-        fake.enqueue(uses('act'), says('All queued.'));
-        const failure = await slow(() => setTimeout(() => stop.abort(), 45))
-          .respondInCall(callTurn(call, [ALICE], { signal: stop.signal }))
-          .catch((error: unknown) => error);
-        // The cancel itself (thrown before the next model request), not a time limit.
-        expect(failure).toMatchObject({ name: 'AbortError' });
-        expect(failure).not.toBeInstanceOf(TurnTimeoutError);
+        call.hear(line('alice', 'Alice', 'Nimbus, hi'));
+        fake.enqueue(HANGS);
+        setTimeout(() => stop.abort(), 10);
+        const failure = await slow().respondInCall(callTurn(call, [ALICE], { signal: stop.signal })).catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(Anthropic.APIUserAbortError);
+        expect(failure).not.toBeInstanceOf(RequestTimeoutError);
       });
 
       it('passes API errors through as they are', async () => {

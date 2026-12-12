@@ -40,6 +40,8 @@ export function createMusicToolProvider(music: MusicService, options: { enabled:
         'Finding the song takes a few seconds, so in a call, say your few words before this call, not after it.',
       // Several songs asked for at once are looked up together; the queue keeps the order they were asked in.
       parallel: true,
+      // Finding the song takes a few seconds: in a call, something is said first (see VoiceConversationService).
+      slow: true,
       input: z.object({
         query: z.string().min(1).describe('A YouTube URL, or search terms such as "artist - song title".'),
       }),
