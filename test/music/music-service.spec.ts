@@ -327,3 +327,76 @@ describe('MusicService, when several people ask for the same thing at once', () 
     expect(await music.play('g', 'vc', 'x', { requestedAt: clock() - 1_000, by: 'Bob' })).toMatchObject({ position: 1, alreadyQueued: false });
   });
 });
+
+describe('MusicService, when several songs are asked for at once', () => {
+  let output: FakeOutput;
+  let music: MusicService;
+  /** Songs still being looked up: let one go, found (or not). */
+  let finding: Map<string, (found: boolean) => void>;
+
+  beforeEach(() => {
+    output = new FakeOutput();
+    finding = new Map();
+    const tracks: TrackSource = {
+      resolve: (query) =>
+        new Promise((resolve) =>
+          finding.set(query, (found) => resolve(found ? { title: `Song ${query}`, url: `https://yt/${query}` } : null)),
+        ),
+      open: source.open,
+    };
+    music = new MusicService({ ensureOutput: async () => output, queueFinished: () => undefined }, tracks, silentLogger());
+  });
+
+  const find = async (query: string, found = true) => {
+    finding.get(query)!(found);
+    await flush();
+  };
+
+  it('looks them all up at the same time, and queues them in the order they were asked for', async () => {
+    const asked = ['a', 'b', 'c'].map((song) => music.play('g', 'vc', song));
+    expect([...finding.keys()]).toEqual(['a', 'b', 'c']);
+
+    await find('c');
+    await find('b');
+    expect(music.status('g').current).toBeUndefined();
+    await find('a');
+
+    expect((await Promise.all(asked)).map((result) => result.position)).toEqual([0, 1, 2]);
+    expect(music.status('g')).toMatchObject({ current: { title: 'Song a' }, upcoming: [{ title: 'Song b' }, { title: 'Song c' }] });
+    expect(output.played).toEqual(['Song a']);
+  });
+
+  it('queues the rest when one of them is not found', async () => {
+    const asked = Promise.allSettled(['a', 'b', 'c'].map((song) => music.play('g', 'vc', song)));
+    await find('c');
+    await find('a', false);
+    await find('b');
+
+    const [a, b, c] = await asked;
+    expect(a).toMatchObject({ status: 'rejected', reason: { message: 'No results found for "a".' } });
+    expect(b).toMatchObject({ status: 'fulfilled', value: { position: 0 } });
+    expect(c).toMatchObject({ status: 'fulfilled', value: { position: 1 } });
+    expect(output.played).toEqual(['Song b']);
+  });
+
+  it('starts the first one as soon as it is found, without waiting for the rest', async () => {
+    const first = music.play('g', 'vc', 'a');
+    const second = music.play('g', 'vc', 'b');
+    await find('a');
+    expect(await first).toMatchObject({ position: 0 });
+    expect(output.played).toEqual(['Song a']);
+    await find('b');
+    expect(await second).toMatchObject({ position: 1 });
+  });
+
+  it('queues a song asked for later behind ones still being looked up', async () => {
+    const early = music.play('g', 'vc', 'a');
+    const late = music.play('g', 'vc', 'b');
+    await find('b');
+    await find('a');
+    await Promise.all([early, late]);
+    const later = music.play('g', 'vc', 'c');
+    await find('c');
+    expect(await later).toMatchObject({ position: 2 });
+  });
+});

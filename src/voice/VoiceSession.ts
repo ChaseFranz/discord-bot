@@ -370,10 +370,19 @@ export class VoiceSession {
     return true;
   }
 
-  /** Speaks `text` after anything already queued. Resolves when it has finished playing (or was cancelled). */
-  speak(text: string): Promise<void> {
-    if (this.destroyed) return Promise.resolve();
-    return this.speech.enqueue('a reply', () => this.synthesize(text));
+  /**
+   * Speaks `text` after anything already queued. Resolves when it has finished playing: true if it
+   * was heard (or started to be), false if it never was (everything was stopped first).
+   */
+  async speak(text: string): Promise<boolean> {
+    if (this.destroyed) return false;
+    let said = false;
+    await this.speech.enqueue('a reply', () => this.synthesize(text), {
+      started: () => {
+        said = true;
+      },
+    });
+    return said;
   }
 
   /**

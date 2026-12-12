@@ -27,8 +27,12 @@ export interface CapturedUtterance {
   text: string;
   /** When they started talking. */
   startedAt: number;
-  /** When the last of their audio arrived: the moment they stopped talking. */
+  /** When the last of their sound arrived: the moment they stopped talking. (Silence frames don't count.) */
   lastAudioAt: number;
+  /** When listening stopped: the silence after their last sound had been waited out, or the capture was cut short. */
+  inputEndedAt: number;
+  /** How much of it was sound (silence frames don't count). */
+  soundMs: number;
   /** When the transcript was ready. */
   endedAt: number;
 }
@@ -52,7 +56,10 @@ export interface CaptureContext {
   recheckMs?: number;
   /** Told how many seconds of audio were streamed to speech-to-text (what it bills for). */
   onAudioSent?: (seconds: number) => void;
-  /** Called as audio arrives, with how much this utterance holds so far: they are talking right now. */
+  /**
+   * Called as their sound arrives, in 100 ms steps, with how much of it this utterance holds so far:
+   * they are talking right now. Silence frames don't count.
+   */
   onAudio?: (audioMs: number) => void;
   /** The transcript so far, before they have finished. */
   onPartial?: (text: string) => void;
@@ -62,6 +69,14 @@ export interface CaptureContext {
 export const RECHECK_ALLOWED_MS = 1_000;
 const CHUNK_MS = 100;
 const BYTES_PER_SECOND = DISCORD_SAMPLE_RATE * 2;
+/** Length of one Discord voice packet (the decoder's 960-sample frames at 48 kHz). */
+const PACKET_MS = 20;
+/**
+ * Discord's Opus frame for "no sound". Clients send a few after someone stops talking (and a noise
+ * gate can produce more); AfterSilence doesn't count them as sound, so neither does the capture.
+ * @discordjs/voice doesn't export its copy.
+ */
+const SILENCE_FRAME = Buffer.from([0xf8, 0xff, 0xfe]);
 
 /**
  * Captures one utterance from a person and transcribes it while it is still being spoken:
@@ -107,19 +122,26 @@ export async function captureUtterance(context: CaptureContext): Promise<Capture
     logger.debug(`Audio pipeline for ${userId} ended with an error: ${describeError(error)}`);
     mono.end();
   });
-  // When the last of their audio arrived. (Not when it was passed on: the tail of an utterance is
-  // only passed on once the silence after it has been waited out.)
+  // Their sound, timed as it arrives: this runs inside the receive stream's push(), before any of it
+  // is decoded or passed on (the tail of an utterance is only passed on once the silence after it
+  // has been waited out).
   let lastAudioAt = startedAt;
-  opus.on('data', () => {
+  let soundMs = 0;
+  opus.on('data', (packet: Buffer) => {
+    if (packet.equals(SILENCE_FRAME)) return;
     lastAudioAt = clock();
+    soundMs += PACKET_MS;
+    if (soundMs % CHUNK_MS === 0) context.onAudio?.(soundMs);
   });
+  // AfterSilence ends the stream (then destroys it on the next tick) once the silence is waited out.
+  let inputEndedAt: number | undefined;
+  const inputEnded = () => {
+    inputEndedAt ??= clock();
+  };
+  opus.once('end', inputEnded);
+  opus.once('close', inputEnded);
 
   let bytesSent = 0;
-  let bytesHeard = 0;
-  const heard = (chunk: Buffer) => {
-    bytesHeard += chunk.length;
-    context.onAudio?.((bytesHeard / BYTES_PER_SECOND) * 1000);
-  };
   try {
     const chunks = rechunk(mono, monoBytesFor(CHUNK_MS))[Symbol.asyncIterator]();
 
@@ -130,7 +152,6 @@ export async function captureUtterance(context: CaptureContext): Promise<Capture
     while (headBytes < minBytes) {
       const next = await chunks.next();
       if (next.done || signal.aborted) return null;
-      heard(next.value);
       head.push(next.value);
       headBytes += next.value.length;
     }
@@ -143,7 +164,6 @@ export async function captureUtterance(context: CaptureContext): Promise<Capture
       for (;;) {
         const next = await chunks.next();
         if (next.done || signal.aborted) return;
-        heard(next.value);
         bytesSent += next.value.length;
         yield next.value;
       }
@@ -162,7 +182,7 @@ export async function captureUtterance(context: CaptureContext): Promise<Capture
     }
     if (signal.aborted) return null;
     const endedAt = clock();
-    return text.length > 0 ? { userId, text, startedAt, lastAudioAt, endedAt } : null;
+    return text.length > 0 ? { userId, text, startedAt, lastAudioAt, inputEndedAt: inputEndedAt ?? endedAt, soundMs, endedAt } : null;
   } finally {
     clearTimeout(capTimer);
     clearInterval(recheck);

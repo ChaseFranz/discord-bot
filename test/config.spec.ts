@@ -126,7 +126,7 @@ describe('loadConfig', () => {
 
   it('defaults how it takes part in a call, and validates each setting', () => {
     expect(loadConfig({ ...required }).call).toEqual({
-      followUps: 'everyone', silenceMs: 600, bargeIn: 'askers', bargeInMs: 500, acknowledge: true, saveTurnsToThreads: true,
+      followUps: 'everyone', silenceMs: 600, bargeIn: 'askers', bargeInMs: 1_000, acknowledge: true, saveTurnsToThreads: true,
     });
     const custom = loadConfig({
       ...required, VOICE_FOLLOW_UPS: 'always', VOICE_SILENCE_MS: '900', VOICE_BARGE_IN: 'off', VOICE_BARGE_IN_MS: '800',

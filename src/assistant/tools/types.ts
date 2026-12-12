@@ -12,6 +12,12 @@ export interface ToolDefinition {
   name: string;
   description: string;
   inputSchema: JsonObjectSchema;
+  /**
+   * Calls to this tool written one after another in a single reply may run at the same time (each
+   * may take seconds: several songs asked for at once). The tool keeps their effects in the order
+   * they were called. Not sent to the model.
+   */
+  parallel?: boolean;
 }
 
 export interface ToolResult {

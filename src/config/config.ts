@@ -26,6 +26,12 @@ export const DEFAULT_MUSIC_LOUDNESS = -22;
  * and the music still there underneath.
  */
 export const DEFAULT_MUSIC_DUCKING = 12;
+/**
+ * Milliseconds of sound someone must make over a reply before it pauses for them. Asides like "yeah",
+ * "nice" or "nah, dude" are under a second, and in real calls they almost never changed the reply;
+ * corrections ("it's not even me") ran longer.
+ */
+export const DEFAULT_BARGE_IN_MS = 1_000;
 
 /** Who fetches music from YouTube: the bot itself, or a helper on someone's own computer. */
 export const MUSIC_SOURCES = ['direct', 'helpers'] as const;
@@ -96,7 +102,7 @@ const envSchema = z.object({
   VOICE_FOLLOW_UPS: z.enum(FOLLOW_UPS).default('everyone'),
   VOICE_SILENCE_MS: z.coerce.number().int().min(200).max(3000).default(600),
   VOICE_BARGE_IN: z.enum(BARGE_IN).default('askers'),
-  VOICE_BARGE_IN_MS: z.coerce.number().int().min(100).max(5000).default(500),
+  VOICE_BARGE_IN_MS: z.coerce.number().int().min(100).max(5000).default(DEFAULT_BARGE_IN_MS),
   VOICE_ACKNOWLEDGE: z.stringbool().default(true),
   VOICE_SAVE_TO_THREADS: z.stringbool().default(true),
   AUTO_LEAVE_MINUTES: z.coerce.number().min(0).max(24 * 60).default(2),

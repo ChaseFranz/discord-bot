@@ -60,6 +60,8 @@ interface GuildQueue {
 /** Per-guild music queues. Used by both the slash commands and the assistant's music tools. */
 export class MusicService {
   private readonly queues = new Map<string, GuildQueue>();
+  /** Per guild: settles once every song asked for so far has been queued (or has failed). */
+  private readonly adding = new Map<string, Promise<void>>();
 
   constructor(
     private readonly host: MusicHost,
@@ -71,14 +73,34 @@ export class MusicService {
   /**
    * Queues a track (URL or search). Returns the track and its position: 0 means it starts now. A
    * song already queued since the person asked (someone else asked for it at the same time) isn't
-   * queued again: that one is returned, with `alreadyQueued`.
+   * queued again: that one is returned, with `alreadyQueued`. Songs asked for together are looked
+   * up at the same time (each can take seconds), but go into the queue in the order they were asked for.
    */
   async play(guildId: string, voiceChannelId: string, query: string, request: MusicRequest = {}): Promise<PlayResult> {
     const askedAt = request.requestedAt ?? this.clock();
-    const resolved = await this.source.resolve(query);
-    if (!resolved) throw new MusicError(`No results found for "${query}".`);
-    const track: Track = { ...resolved, requestedBy: request.by };
+    // Its place in line is taken now, before the lookup: it is queued once every song asked for before it has been.
+    const before = this.adding.get(guildId) ?? Promise.resolve();
+    let added!: () => void;
+    const line = Promise.all([before, new Promise<void>((resolve) => (added = resolve))]).then(() => undefined);
+    this.adding.set(guildId, line);
+    let queued: { result: PlayResult; queue: GuildQueue };
+    try {
+      const resolved = await this.source.resolve(query);
+      await before;
+      if (!resolved) throw new MusicError(`No results found for "${query}".`);
+      queued = await this.add(guildId, voiceChannelId, { ...resolved, requestedBy: request.by }, askedAt);
+    } finally {
+      added();
+      if (this.adding.get(guildId) === line) this.adding.delete(guildId);
+    }
+    const { result, queue } = queued;
+    // Unless the queue is still busy opening a track that was skipped: it carries on with this one.
+    if (result.position === 0 && !result.alreadyQueued && !queue.starting) await this.startCurrent(guildId, queue);
+    return result;
+  }
 
+  /** Puts a found track at the end of the guild's queue (or finds it there already). */
+  private async add(guildId: string, voiceChannelId: string, track: Track, askedAt: number): Promise<{ result: PlayResult; queue: GuildQueue }> {
     let output: MusicOutput;
     try {
       output = await this.host.ensureOutput(guildId, voiceChannelId);
@@ -92,21 +114,17 @@ export class MusicService {
       if (queue) this.dispose(guildId, queue);
       queue = this.createQueue(guildId, output);
     }
-
-    const same = queue.tracks.findIndex((queued) => queued.url === track.url && (queue.addedAt.get(queued) ?? -Infinity) > askedAt);
+    const { tracks, addedAt } = queue;
+    const same = tracks.findIndex((queued) => queued.url === track.url && (addedAt.get(queued) ?? -Infinity) > askedAt);
     if (same >= 0) {
       this.discard(track);
-      return { track: queue.tracks[same]!, position: same, alreadyQueued: true };
+      return { result: { track: tracks[same]!, position: same, alreadyQueued: true }, queue };
     }
-    queue.tracks.push(track);
-    queue.addedAt.set(track, this.clock());
-    const position = queue.tracks.length - 1;
-    if (position === 0) {
-      queue.currentSince = this.clock();
-      // Unless the queue is still busy opening a track that was skipped: it carries on with this one.
-      if (!queue.starting) await this.startCurrent(guildId, queue);
-    }
-    return { track, position, alreadyQueued: false };
+    tracks.push(track);
+    addedAt.set(track, this.clock());
+    const position = tracks.length - 1;
+    if (position === 0) queue.currentSince = this.clock();
+    return { result: { track, position, alreadyQueued: false }, queue };
   }
 
   /**

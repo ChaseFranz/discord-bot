@@ -91,6 +91,22 @@ export class BudgetExceededError extends Error {
   }
 }
 
+/**
+ * A turn ran past its route's time limit (`timeoutMs`), which covers the whole turn: every model
+ * request and every tool call. The SDK reports the limit as a plain abort ("Request was aborted."),
+ * just like a turn that was cancelled on purpose, so it is renamed to say what really happened.
+ */
+export class TurnTimeoutError extends Error {
+  override readonly name = 'TurnTimeoutError';
+  constructor(
+    readonly limitMs: number,
+    readonly toolCalls: number,
+    options?: ErrorOptions,
+  ) {
+    super(`The turn ran past its ${limitMs / 1000} s limit, after ${toolCalls} tool call${toolCalls === 1 ? '' : 's'}.`, options);
+  }
+}
+
 /** A typed message to the assistant (/chat, or a message that mentions it). */
 export interface AssistantRequest {
   scope: UserScope;
@@ -190,6 +206,16 @@ interface Lane {
   tools: BetaToolUnion[];
 }
 
+/** What a run of the model loop produced. */
+interface LoopResult {
+  /** Every block the model wrote. */
+  output: BetaContentBlock[];
+  /** Its text: each message's text, separated by a blank line. */
+  text: string;
+  outcome: ReplyOutcome;
+  servedBy: string;
+}
+
 /** One run of the model loop: a request that grows as the model calls tools. */
 interface LoopRun {
   modality: Modality;
@@ -222,9 +248,12 @@ export class Assistant {
   private readonly mutex = new KeyedMutex();
   private readonly lanes: Record<Modality, Lane>;
   private readonly window: WindowPolicy;
+  /** Tools whose calls may run at the same time as the ones next to them (see ToolDefinition.parallel). */
+  private readonly parallel: ReadonlySet<string>;
 
   constructor(private readonly deps: AssistantDeps) {
     this.window = deps.window ?? DEFAULT_WINDOW;
+    this.parallel = new Set(deps.tools.definitions().filter((definition) => definition.parallel).map((definition) => definition.name));
     // System prompt and tools are fixed per lane for the life of the process. Each lane runs on its
     // own model, and caches are per model, so separate prompts cost no cache hits. Each has an
     // explicit breakpoint on its system prompt (tools render before it, so they're cached with it).
@@ -320,7 +349,7 @@ export class Assistant {
       requestedAt: this.deps.clock(),
       signals,
     };
-    const { output, outcome, servedBy } = await this.runLoop({
+    const loop = await this.runLoop({
       modality: 'text',
       guildId: request.scope.guildId,
       who: request.scope.userId,
@@ -334,6 +363,7 @@ export class Assistant {
       onToolCall: undefined,
       endOnSilence: false,
     });
+    const { output, outcome, servedBy } = loop;
     // A declined turn is not stored, so it doesn't colour the rest of the conversation.
     if (outcome === 'refused') {
       return { text: "Sorry, I can't help with that request.", silent: false, outcome, sources: [], model: servedBy };
@@ -345,7 +375,7 @@ export class Assistant {
       await deps.conversations.trimWindow(request.scope, this.window);
     }
     return {
-      text: replyText(output, outcome, signals),
+      text: replyText(loop, signals),
       silent: signals.silenceRequested,
       outcome,
       sources: collectSources(output),
@@ -397,7 +427,7 @@ export class Assistant {
 
     const turn: BetaMessageParam[] = [];
     const signals: TurnSignals = { silenceRequested: false, stopRequested: false, leaveRequested: false };
-    let result: Awaited<ReturnType<Assistant['runLoop']>>;
+    let result: LoopResult;
     try {
       result = await this.runLoop({
         modality: 'voice',
@@ -429,7 +459,7 @@ export class Assistant {
     if (!conversation.reply(mark, finalizeTurn(turn))) {
       deps.logger.warn(`A call turn in guild ${request.guildId} could not be recorded: the conversation had moved on past it.`);
     }
-    const text = replyText(output, outcome, signals);
+    const text = replyText(result, signals);
     if (text.length > 0 && !signals.silenceRequested && deps.saveCallTurnsToThreads !== false) this.copyToThreads(request, text, now);
     return {
       text,
@@ -499,11 +529,27 @@ export class Assistant {
   }
 
   /** Runs the model, then its tool calls, until it has an answer (or asks for silence in a call). */
-  private async runLoop(run: LoopRun): Promise<{ output: BetaContentBlock[]; outcome: ReplyOutcome; servedBy: string }> {
+  private async runLoop(run: LoopRun): Promise<LoopResult> {
+    const { timeoutMs } = this.lanes[run.modality].route;
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const progress = { toolCalls: 0 };
+    try {
+      return await this.loop(run, run.signal ? AbortSignal.any([timeout, run.signal]) : timeout, progress);
+    } catch (error) {
+      // Which signal fired tells a time limit from a cancelled turn; the error itself can't (the SDK
+      // reports both as APIUserAbortError). A cancel that came after the limit still counts as a cancel.
+      if (timeout.aborted && !run.signal?.aborted) throw new TurnTimeoutError(timeoutMs, progress.toolCalls, { cause: error });
+      throw error;
+    }
+  }
+
+  private async loop(
+    run: LoopRun,
+    signal: AbortSignal,
+    progress: { toolCalls: number },
+  ): Promise<LoopResult> {
     const { deps } = this;
     const lane = this.lanes[run.modality];
-    const timeout = AbortSignal.timeout(lane.route.timeoutMs);
-    const signal = run.signal ? AbortSignal.any([timeout, run.signal]) : timeout;
     // Once a tool has asked for silence, nothing more from this turn should be heard.
     const onText = run.onText
       ? (delta: string) => {
@@ -511,6 +557,8 @@ export class Assistant {
         }
       : undefined;
     const output: BetaContentBlock[] = [];
+    /** The text of each of the model's messages (text before a tool call is a message of its own). */
+    const written: string[] = [];
     let outcome: ReplyOutcome = 'incomplete';
     let servedBy = lane.route.model;
 
@@ -523,11 +571,13 @@ export class Assistant {
 
       if (message.stop_reason === 'refusal') {
         deps.logger.warn(`Claude declined a ${run.modality} request from ${run.who} (category: ${message.stop_details?.category ?? 'none'})`);
-        return { output: [], outcome: 'refused', servedBy };
+        return { output: [], text: '', outcome: 'refused', servedBy };
       }
 
       const content = contentForTurnReplay(message.content);
       output.push(...content);
+      const text = collectText(content);
+      if (text.length > 0) written.push(text);
       run.messages.push({ role: 'assistant', content: content as BetaContentBlockParam[] });
       run.turn.push({ role: 'assistant', content: content as BetaContentBlockParam[] });
 
@@ -536,24 +586,18 @@ export class Assistant {
       const toolUses = content.filter((block): block is BetaToolUseBlock => block.type === 'tool_use');
       if (message.stop_reason === 'tool_use' && toolUses.length > 0) {
         const results: BetaToolResultBlockParam[] = [];
-        for (const use of toolUses) {
+        // One at a time, in order; except that a run of calls that may go together (several songs
+        // asked for at once) goes all at once. They are started in order, which is the order their
+        // effects keep.
+        for (let start = 0; start < toolUses.length; ) {
+          let end = start + 1;
+          if (this.parallel.has(toolUses[start]!.name)) {
+            while (end < toolUses.length && this.parallel.has(toolUses[end]!.name)) end++;
+          }
           // Stopped or being redone: don't start anything that can't be taken back.
           run.signal?.throwIfAborted();
-          const prepared = run.toolFor(use);
-          let result: ToolResult;
-          if ('context' in prepared) {
-            run.onToolCall?.(use.name);
-            result = await deps.tools.call(use.name, prepared.input, prepared.context);
-          } else {
-            result = prepared;
-          }
-          if (result.isError) deps.logger.info(`Tool ${use.name} returned an error: ${result.content}`);
-          results.push({
-            type: 'tool_result',
-            tool_use_id: use.id,
-            content: result.content,
-            ...(result.isError ? { is_error: true } : {}),
-          });
+          results.push(...(await Promise.all(toolUses.slice(start, end).map((use) => this.runTool(run, use, progress)))));
+          start = end;
         }
         run.messages.push({ role: 'user', content: results });
         run.turn.push({ role: 'user', content: results });
@@ -569,7 +613,23 @@ export class Assistant {
     }
 
     if (outcome === 'incomplete') deps.logger.warn(`Turn for ${run.who} hit the ${MAX_ITERATIONS}-iteration tool limit`);
-    return { output, outcome, servedBy };
+    // Separate messages stay separate: "Yeah, some Creed." then, after the tool, "All five are in."
+    return { output, text: written.join('\n\n'), outcome, servedBy };
+  }
+
+  /** Runs one tool call (or gives the model the reason it can't run) and returns its result block. */
+  private async runTool(run: LoopRun, use: BetaToolUseBlock, progress: { toolCalls: number }): Promise<BetaToolResultBlockParam> {
+    const prepared = run.toolFor(use);
+    let result: ToolResult;
+    if ('context' in prepared) {
+      run.onToolCall?.(use.name);
+      progress.toolCalls++;
+      result = await this.deps.tools.call(use.name, prepared.input, prepared.context);
+    } else {
+      result = prepared;
+    }
+    if (result.isError) this.deps.logger.info(`Tool ${use.name} returned an error: ${result.content}`);
+    return { type: 'tool_result', tool_use_id: use.id, content: result.content, ...(result.isError ? { is_error: true } : {}) };
   }
 
   private async callModel(
@@ -661,8 +721,7 @@ export class Assistant {
 }
 
 /** What the model wrote, or an apology if it ran out of steps without writing anything. */
-function replyText(output: readonly BetaContentBlock[], outcome: ReplyOutcome, signals: TurnSignals): string {
-  const text = collectText(output);
+function replyText({ text, outcome }: LoopResult, signals: TurnSignals): string {
   if (text.length > 0 || signals.silenceRequested) return text;
   return outcome === 'incomplete' ? 'Sorry, I got stuck working on that. Could you try asking another way?' : '';
 }

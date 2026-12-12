@@ -1,4 +1,4 @@
-import { BudgetExceededError, type CallTurnReply, type CallTurnRequest } from '../assistant/Assistant.js';
+import { BudgetExceededError, TurnTimeoutError, type CallTurnReply, type CallTurnRequest } from '../assistant/Assistant.js';
 import { CallConversation } from '../assistant/CallConversation.js';
 import type { LineAddress } from '../assistant/prompts.js';
 import type { BargeIn, FollowUps } from '../config/config.js';
@@ -48,12 +48,14 @@ export interface VoiceConversationDeps {
    * 'everyone', or 'off' (it finishes, then turns to what was said meanwhile; "stop" still works).
    */
   bargeIn: BargeIn;
-  /** How much someone must have said before their voice holds a reply back (shorter sounds are ignored). */
+  /**
+   * How much someone must say over a reply people can hear before it pauses for them. A shorter
+   * remark (a "yeah", a laugh) doesn't pause it at all, unless it says the assistant's name: the
+   * reply plays on, and the remark is answered once it's over.
+   */
   bargeInMs: number;
   /** Say "one sec" to someone who asks for something while a reply to someone else is playing. */
   acknowledge: boolean;
-  /** The capture's end-of-speech silence, for the timing log only. */
-  silenceMs: number;
   /**
    * Short sound (48 kHz 16-bit stereo PCM) played when the assistant hears its name, so people know
    * it's thinking. Undefined means no sound.
@@ -69,8 +71,12 @@ interface Asker {
   said: string[];
   /** When they started saying it (their first line): what they asked for is judged by what was going on then. */
   askedAt: number;
-  /** When they stopped talking and when the transcript of that was ready (their latest line). */
+  /**
+   * Their latest line: when they stopped talking, when the silence after that had been waited out
+   * (listening stopped), and when its transcript was ready.
+   */
   spokeUntil: number;
+  listenedUntil: number;
   transcribedAt: number;
 }
 
@@ -139,6 +145,12 @@ interface CallState {
   driving: boolean;
   acknowledgements: number;
 }
+
+/**
+ * How much someone being answered must say before a reply nobody has heard yet waits for them to
+ * finish (shorter sounds, a cough or an "mm", don't count).
+ */
+const STILL_TALKING_MS = 500;
 
 /** The hold that freezes a reply until the next turn has decided what happens to it. */
 const DECISION = 'decision';
@@ -232,11 +244,19 @@ export class VoiceConversationService implements CallListener {
       }
       deps.logger.info(`${LOG_LABELS[address]} from ${speakerName} in #${session.channel.name}: "${utterance.text}"`);
       // If this puts a reply on hold, the note on how far it had got goes on record just before the line.
-      this.holdForDecision(state, userId);
+      this.holdForDecision(state, userId, !named && utterance.soundMs < deps.bargeInMs);
       state.conversation.hear(line);
       this.accept(
         state,
-        { id: userId, name: speakerName, said: [utterance.text], askedAt: utterance.startedAt, spokeUntil: utterance.lastAudioAt, transcribedAt: utterance.endedAt },
+        {
+          id: userId,
+          name: speakerName,
+          said: [utterance.text],
+          askedAt: utterance.startedAt,
+          spokeUntil: utterance.lastAudioAt,
+          listenedUntil: utterance.inputEndedAt,
+          transcribedAt: utterance.endedAt,
+        },
         named,
         early !== undefined,
       );
@@ -251,15 +271,16 @@ export class VoiceConversationService implements CallListener {
   /** Someone is talking right now. If the assistant is answering them, it yields. */
   readonly speaking = (session: VoiceSession, userId: string, audioMs: number): void => {
     const state = this.calls.get(session.guildId);
-    if (!state?.live || audioMs < this.deps.bargeInMs || state.holds.has(talking(userId))) return;
+    if (!state?.live || state.holds.has(talking(userId))) return;
     const reply = state.reply;
     if (reply?.speech.audioStarted) {
-      // Talking over a reply people can hear: it freezes, if this person may interrupt it.
-      if (!this.mayInterrupt(reply, userId) || reply.heldForNothing.has(userId)) return;
+      // Talking over a reply people can hear: once they have said enough not to be a passing
+      // remark, it freezes, if this person may interrupt it.
+      if (audioMs < this.deps.bargeInMs || !this.mayInterrupt(reply, userId) || reply.heldForNothing.has(userId)) return;
     } else {
       // Nothing heard yet: someone being answered is still talking, so the reply waits for them.
       const askers = reply?.askers ?? state.turn?.askers;
-      if (!askers?.has(userId)) return;
+      if (audioMs < STILL_TALKING_MS || !askers?.has(userId)) return;
     }
     this.hold(state, talking(userId));
   };
@@ -442,12 +463,14 @@ export class VoiceConversationService implements CallListener {
    * Someone has said something to the assistant while it was already answering. Unless the turn can
    * simply be redone, or this person has to wait their turn, the reply is frozen where it is (or
    * kept from starting) until the next turn has decided what becomes of it, and a note says how
-   * far it had got.
+   * far it had got. A short remark over a reply people can hear (`brief`: a "yeah", a laugh, without
+   * the assistant's name) leaves it playing; it is answered, if it needs anything, once the reply is over.
    */
-  private holdForDecision(state: CallState, userId: string): void {
+  private holdForDecision(state: CallState, userId: string, brief: boolean): void {
     const { turn, reply } = state;
     if (turn && this.canRedo(turn)) return; // it will be redone instead
     if (reply && !reply.onHold && (!reply.speech.audioStarted || this.mayInterrupt(reply, userId))) {
+      if (reply.speech.audioStarted && brief) return;
       this.hold(state, DECISION);
       reply.onHold = true;
       state.conversation.note(progressNote(reply));
@@ -604,6 +627,9 @@ export class VoiceConversationService implements CallListener {
         onText: (delta) => chunker.push(delta),
         onToolCall: () => {
           turn.acted = true;
+          // What it wrote before the tool is all of that message: say it now, not after the tool
+          // (finding a song takes seconds).
+          chunker.flush();
         },
         signal: turn.controller.signal,
       });
@@ -622,7 +648,9 @@ export class VoiceConversationService implements CallListener {
       }
       if (!(error instanceof BudgetExceededError)) {
         failed = true;
-        deps.logger.error(`Assistant failed to answer ${latest.name}: ${describeError(error)}`);
+        // A time limit's stack says nothing (it is always the turn loop); its message says what happened.
+        const why = error instanceof TurnTimeoutError ? `${error.name}: ${error.message}` : describeError(error);
+        deps.logger.error(`Assistant failed to answer ${latest.name}: ${why}`);
       }
     }
     if (state.turn === turn) state.turn = undefined;
@@ -658,7 +686,7 @@ export class VoiceConversationService implements CallListener {
     turn.reply?.speech.end();
     const reply = turn.reply ?? this.carryOn(state, turn, onHold);
     // Said after anything that was already on its way out.
-    if (failed) void session.speak('Sorry, something went wrong on my end.');
+    if (failed) this.apologise(state);
     if (answer?.leave) {
       // Told to go. With a goodbye, it leaves once that has been said (see finish): if someone
       // talks over it, the next turn can still change its mind, and "stop" calls it off. With
@@ -675,6 +703,23 @@ export class VoiceConversationService implements CallListener {
       return;
     }
     if ((await this.untilSpoken(reply)) === 'spoken') this.finish(state, reply, 'spoken');
+  }
+
+  /**
+   * Tells the call a turn failed. It goes on record once it has been heard, so later turns know it
+   * was said (a turn that ran out of time may still have done what was asked: queued the songs).
+   */
+  private apologise(state: CallState): void {
+    const text = 'Sorry, something went wrong on my end.';
+    const at = this.deps.clock();
+    void state.session
+      .speak(text)
+      .then(async (said) => {
+        if (!said || !state.live) return;
+        state.conversation.hear({ speakerId: this.deps.botUserId(), speakerName: this.deps.assistantName, text, at, address: 'announcement' });
+        await this.recordOwnLine(state.session, text, at);
+      })
+      .catch((error: unknown) => this.deps.logger.warn(`Could not record an apology: ${describeError(error)}`));
   }
 
   /** Leaves the call because someone in it said to. */
@@ -725,7 +770,8 @@ export class VoiceConversationService implements CallListener {
       const total = reply.audibleAt - latest.spokeUntil;
       deps.logger.info(
         `Timing for ${latest.name}: ${total} ms from the end of their speech to the reply ` +
-          `(transcript ${latest.transcribedAt - latest.spokeUntil} ms, of which ${deps.silenceMs} ms waiting out silence; ` +
+          `(transcript ${latest.transcribedAt - latest.spokeUntil} ms: ${latest.listenedUntil - latest.spokeUntil} ms waiting out silence, ` +
+          `${latest.transcribedAt - latest.listenedUntil} ms for the final transcript; ` +
           `first sentence ${reply.startedAt - latest.transcribedAt} ms; speech ${reply.audibleAt - reply.startedAt} ms).`,
       );
     });

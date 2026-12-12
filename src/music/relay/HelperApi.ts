@@ -38,6 +38,8 @@ export interface HelperApiResponse {
 const MAX_BODY_CHARACTERS = 10_000;
 /** A job older than this is not handed out: whoever asked has stopped waiting for it. */
 export const JOB_FRESH_MS = 30_000;
+/** How soon a helper that has just been given a job asks for another. */
+export const NEXT_JOB_POLL_MS = 250;
 const VIDEO_ID = /^[\w-]{11}$/;
 /** As many as chunk names have digits for (see chunkName). */
 const MAX_CHUNKS = 999_999;
@@ -95,7 +97,9 @@ export class HelperApi {
     const pollMs = inCall ? (this.deps.pollMs ?? HELPER_POLL_MS) : (this.deps.idlePollMs ?? HELPER_IDLE_POLL_MS);
     if (!job) return { status: 200, body: { job: null, pollMs } };
     this.deps.logger.info(`Music helper of ${helper.userName} took job ${job.id}.`);
-    return { status: 200, body: { job: { id: job.id, target: job.target, upload: await store.uploadTarget(guildId, job.id) }, pollMs } };
+    // More may be waiting (several songs asked for at once): the helper asks again straight away, if it has room.
+    const upload = await store.uploadTarget(guildId, job.id);
+    return { status: 200, body: { job: { id: job.id, target: job.target, upload }, pollMs: Math.min(pollMs, NEXT_JOB_POLL_MS) } };
   }
 
   /** Whether the bot is in a call, or on its way to one. When that can't be told, as if it were: no song should wait. */
