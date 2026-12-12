@@ -16,7 +16,7 @@ import { TranscribeSpeechToText } from '../speech/aws/TranscribeSpeechToText.js'
 import { systemSchedule } from '../util/schedule.js';
 import { KeywordDetector } from '../voice/keywordDetection.js';
 import { renderWakeChime } from '../voice/earcon.js';
-import { MUSIC_READ_RATE, musicAudioSupport } from '../voice/musicAudio.js';
+import { MUSIC_PACE, musicAudioSupport } from '../voice/musicAudio.js';
 import { DEFAULT_CAPTURE_OPTIONS } from '../voice/SpeechCapture.js';
 import { VoiceConversationService } from '../voice/VoiceConversationService.js';
 import { VoiceSessionManager } from '../voice/VoiceSessionManager.js';
@@ -98,9 +98,9 @@ export async function buildCallStack(core: Core, bot: DiscordBot, alarm: Reminde
     logger.info(`Songs are ${level} (MUSIC_LOUDNESS), and sent at each voice channel's own bitrate. They are ${making} while Nimbus listens to a request and answers it (MUSIC_DUCKING).`);
     // Asked now, not as the first song starts: finding out runs ffmpeg and waits for it.
     if (musicAudioSupport().paced) {
-      logger.info(`ffmpeg reads each song at ${MUSIC_READ_RATE} times playing speed, so starting one doesn't take the CPU Nimbus's voice needs.`);
+      logger.info(`ffmpeg works through each song at a steady ${MUSIC_PACE} times playing speed, so preparing one doesn't take the CPU Nimbus's voice needs.`);
     } else {
-      logger.warn("This ffmpeg can't read a song at a steady pace (that needs version 5 or later). Where there is little CPU to spare, the start of a song can make what Nimbus is saying stutter.");
+      logger.warn("This ffmpeg can't hold itself to a steady pace (it has no arealtime filter). Where there is little CPU to spare, a song can make the call's sound stutter: as it starts, and every few seconds while it plays.");
     }
   }
   if (!config.claude.voice.thinking) logger.info('Claude answers in calls without thinking first (CLAUDE_VOICE_THINKING=false).');

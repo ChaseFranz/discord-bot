@@ -20,8 +20,8 @@ export interface StallWatchOptions {
  * A call's audio is sent a packet every 20 ms, by a timer. When the process doesn't get to run (the
  * machine has no CPU left for it, or something blocks), packets go out late and in bursts, and
  * people hear the voice and the music stutter, though nothing in the bot has gone wrong and
- * nothing else would show it. This is how the start of a song came to break up what Nimbus was
- * saying on AWS (see MUSIC_READ_RATE); the line it writes is how to tell whether that, or anything
+ * nothing else would show it. This is how a song came to break up what Nimbus was
+ * saying on AWS (see MUSIC_PACE); the line it writes is how to tell whether that, or anything
  * like it, is happening in a real call.
  *
  * Returns how to stop watching.
