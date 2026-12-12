@@ -8,6 +8,10 @@ class FakeOutput implements MusicOutput {
   readonly played: string[] = [];
   /** Says it has gone idle a moment after being stopped, rather than at once. */
   idleLater = false;
+  volume = 100;
+  setVolume(percent: number) {
+    this.volume = percent;
+  }
   private idleListeners: Array<() => void> = [];
 
   play(stream: Readable) {
@@ -64,7 +68,7 @@ describe('MusicService', () => {
   beforeEach(() => {
     output = new FakeOutput();
     finished = [];
-    const host: MusicHost = { ensureOutput: async () => output, queueFinished: (guildId) => finished.push(guildId) };
+    const host: MusicHost = { ensureOutput: async () => output, currentOutput: () => output, queueFinished: (guildId) => finished.push(guildId) };
     music = new MusicService(host, source, silentLogger());
   });
 
@@ -73,7 +77,7 @@ describe('MusicService', () => {
     expect((await music.play('g', 'vc', 'b')).position).toBe(1);
     expect(output.played).toEqual(['Song a']);
     expect(music.status('g')).toMatchObject({ state: 'playing', current: { title: 'Song a' }, upcoming: [{ title: 'Song b' }] });
-    expect(music.describe('g')).toBe('playing "Song a" (1 more queued)');
+    expect(music.describe('g')).toBe('playing "Song a" (id 1); up next: 1. "Song b" (id 2)');
   });
 
   it('advances when a track ends and reports when the queue is done', async () => {
@@ -130,6 +134,7 @@ describe('MusicService', () => {
           if (joinFails) throw new MusicError('Join a voice channel first.');
           return output;
         },
+        currentOutput: () => output,
         queueFinished: (guildId) => finished.push(guildId),
       };
       const preparing: TrackSource = {
@@ -207,7 +212,7 @@ describe('MusicService, when several people ask for the same thing at once', () 
       open: (track) =>
         slow ? new Promise((resolve) => opening.set(track.title, () => resolve(Readable.from([track.title])))) : source.open(track),
     };
-    music = new MusicService({ ensureOutput: async () => output, queueFinished: () => undefined }, tracks, silentLogger(), clock);
+    music = new MusicService({ ensureOutput: async () => output, currentOutput: () => output, queueFinished: () => undefined }, tracks, silentLogger(), clock);
   });
 
   const open = async (title: string) => {
@@ -244,7 +249,7 @@ describe('MusicService, when several people ask for the same thing at once', () 
     for (const idleLater of [false, true]) {
       output = new FakeOutput();
       output.idleLater = idleLater;
-      music = new MusicService({ ensureOutput: async () => output, queueFinished: () => undefined }, source, silentLogger(), clock);
+      music = new MusicService({ ensureOutput: async () => output, currentOutput: () => output, queueFinished: () => undefined }, source, silentLogger(), clock);
       await queued();
       const asked = clock() - 2_000;
       expect(music.skip('g', { requestedAt: asked, by: 'Alice' }).skipped).toHaveLength(1);
@@ -344,7 +349,7 @@ describe('MusicService, when several songs are asked for at once', () => {
         ),
       open: source.open,
     };
-    music = new MusicService({ ensureOutput: async () => output, queueFinished: () => undefined }, tracks, silentLogger());
+    music = new MusicService({ ensureOutput: async () => output, currentOutput: () => output, queueFinished: () => undefined }, tracks, silentLogger());
   });
 
   const find = async (query: string, found = true) => {
@@ -398,5 +403,375 @@ describe('MusicService, when several songs are asked for at once', () => {
     const later = music.play('g', 'vc', 'c');
     await find('c');
     expect(await later).toMatchObject({ position: 2 });
+  });
+});
+
+describe('MusicService, changing the queue', () => {
+  const clock = fakeClock(1_000_000);
+  let output: FakeOutput;
+  let inCall: boolean;
+  let finished: string[];
+  let discarded: string[];
+  let music: MusicService;
+  /** What the shuffle draws, in turn. */
+  let randoms: number[];
+  /** Set to make lookups wait: let one go, found, with its query. */
+  let finding: Map<string, () => void> | undefined;
+  /** Set to make opening a track wait: let one go with its title. */
+  let opening: Map<string, () => void> | undefined;
+
+  const create = () => {
+    const tracks: TrackSource = {
+      resolve: (query) => {
+        const found = { title: `Song ${query}`, url: `https://yt/${query}` };
+        return finding ? new Promise((resolve) => finding!.set(query, () => resolve(found))) : Promise.resolve(found);
+      },
+      open: (track) => (opening ? new Promise((resolve) => opening!.set(track.title, () => resolve(Readable.from([track.title])))) : source.open(track)),
+      discard: async (track) => void discarded.push(track.title),
+    };
+    const host: MusicHost = {
+      ensureOutput: async () => output,
+      currentOutput: () => (inCall ? output : undefined),
+      queueFinished: (guildId) => finished.push(guildId),
+    };
+    return new MusicService(host, tracks, silentLogger(), clock, () => randoms.shift() ?? 0);
+  };
+
+  beforeEach(() => {
+    clock.set(1_000_000);
+    output = new FakeOutput();
+    inCall = true;
+    finished = [];
+    discarded = [];
+    randoms = [];
+    finding = undefined;
+    opening = undefined;
+    music = create();
+  });
+
+  /** The queue, playing song first: "a b c". */
+  const order = () => {
+    const { current, upcoming } = music.status('g');
+    return [current, ...upcoming].map((track) => track?.title.replace('Song ', '')).join(' ');
+  };
+  /** Songs asked for one after the other, the first of them playing for a minute now. */
+  const queued = async (...songs: string[]) => {
+    for (const song of songs) await music.play('g', 'vc', song, { by: 'Cara' });
+    clock.advance(60_000);
+  };
+  const find = async (query: string) => {
+    finding!.get(query)!();
+    await flush();
+  };
+  const open = async (title: string) => {
+    opening!.get(title)!();
+    opening!.delete(title);
+    await flush();
+  };
+  /** How a request ended, without an unhandled rejection in the meantime. */
+  const settled = (asked: Promise<unknown>) => asked.then((value) => ({ value }), (error: Error) => ({ error: error.message }));
+
+  it('puts a song next, keeps several asked for together in their order, and lets a later one in front', async () => {
+    await queued('a', 'b', 'c');
+    const asked = clock();
+    expect(await music.play('g', 'vc', 'x', { requestedAt: asked, when: 'next' })).toMatchObject({ position: 1, alreadyQueued: false });
+    expect(await music.play('g', 'vc', 'y', { requestedAt: asked, when: 'next' })).toMatchObject({ position: 2, alreadyQueued: false });
+    expect(order()).toBe('a x y b c');
+
+    clock.advance(5_000);
+    expect(await music.play('g', 'vc', 'z', { requestedAt: clock(), when: 'next' })).toMatchObject({ position: 1 });
+    expect(order()).toBe('a z x y b c');
+    // The song playing was never touched.
+    expect(output.played).toEqual(['Song a']);
+    expect(discarded).toEqual([]);
+  });
+
+  it('plays a song now in place of the one playing, however soon the player moves on', async () => {
+    for (const idleLater of [false, true]) {
+      output = new FakeOutput();
+      output.idleLater = idleLater;
+      music = create();
+      await queued('a', 'b');
+      const result = await music.play('g', 'vc', 'x', { requestedAt: clock(), by: 'Alice', when: 'now' });
+      expect(result).toMatchObject({ position: 0, alreadyQueued: false, track: { title: 'Song x' }, replaced: { title: 'Song a' } });
+      await flush();
+      expect(output.played).toEqual(['Song a', 'Song x']);
+      // The rest of the queue is still there, after it.
+      expect(order()).toBe('x b');
+    }
+  });
+
+  it('with several songs asked for now, the first takes over and the rest follow it', async () => {
+    for (const idleLater of [false, true]) {
+      output = new FakeOutput();
+      output.idleLater = idleLater;
+      music = create();
+      await queued('a', 'b');
+      const asked = clock();
+      const [x, y] = await Promise.all(['x', 'y'].map((song) => music.play('g', 'vc', song, { requestedAt: asked, when: 'now' })));
+      expect(x).toMatchObject({ position: 0, replaced: { title: 'Song a' } });
+      expect(y).toMatchObject({ position: 1 });
+      expect(y!.replaced).toBeUndefined();
+      await flush();
+      // "x" was not cut off by "y".
+      expect(output.played).toEqual(['Song a', 'Song x']);
+      expect(order()).toBe('x y b');
+    }
+  });
+
+  it('takes over from a song that is still being opened', async () => {
+    await queued('a', 'b');
+    opening = new Map();
+    music.skip('g');
+    await flush();
+    // "b" is being opened now.
+    const result = await music.play('g', 'vc', 'x', { requestedAt: clock(), when: 'now' });
+    expect(result).toMatchObject({ position: 0, replaced: { title: 'Song b' } });
+    await open('Song b');
+    await open('Song x');
+    expect(output.played).toEqual(['Song a', 'Song x']);
+    expect(opening.size).toBe(0);
+  });
+
+  it('leaves a song that is already on its way out alone, and plays the one asked for now after it', async () => {
+    output.idleLater = true;
+    await queued('a', 'b');
+    music.skip('g', { by: 'Alice' });
+    // The player has not said it has stopped yet.
+    const result = await music.play('g', 'vc', 'x', { requestedAt: clock(), by: 'Bob', when: 'now' });
+    expect(result).toMatchObject({ position: 0 });
+    expect(result.replaced).toBeUndefined();
+    await flush();
+    expect(output.played).toEqual(['Song a', 'Song x']);
+    expect(order()).toBe('x b');
+  });
+
+  it('just plays a song asked for next or now when nothing is playing', async () => {
+    const asked = clock();
+    const [x, y] = await Promise.all(['x', 'y'].map((song) => music.play('g', 'vc', song, { requestedAt: asked, when: 'now' })));
+    expect(x).toMatchObject({ position: 0 });
+    expect(x!.replaced).toBeUndefined();
+    expect(y).toMatchObject({ position: 1 });
+    expect(y!.replaced).toBeUndefined();
+    expect(output.played).toEqual(['Song x']);
+    expect(order()).toBe('x y');
+  });
+
+  it('moves a song that is already waiting up, instead of queueing it twice', async () => {
+    await queued('a', 'b', 'c', 'd');
+    const next = await music.play('g', 'vc', 'd', { requestedAt: clock(), when: 'next' });
+    // The same song, with the id it had.
+    expect(next).toMatchObject({ position: 1, moved: true, alreadyQueued: false, track: { title: 'Song d', id: 4, requestedBy: 'Cara' } });
+    expect(order()).toBe('a d b c');
+
+    clock.advance(1_000);
+    const now = await music.play('g', 'vc', 'c', { requestedAt: clock(), when: 'now' });
+    expect(now).toMatchObject({ position: 0, moved: true, track: { id: 3 }, replaced: { title: 'Song a' } });
+    await flush();
+    expect(order()).toBe('c d b');
+    expect(output.played).toEqual(['Song a', 'Song c']);
+  });
+
+  it('queues a song once when one reply asks for it next twice', async () => {
+    await queued('a', 'b');
+    const asked = clock();
+    const [first, second] = await Promise.all([1, 2].map(() => music.play('g', 'vc', 'x', { requestedAt: asked, when: 'next' })));
+    expect(first).toMatchObject({ position: 1, alreadyQueued: false });
+    expect(second).toMatchObject({ position: 1, alreadyQueued: true });
+    expect(order()).toBe('a x b');
+  });
+
+  it('puts a song next once when one reply asks for it both next and plainly, whichever call comes first', async () => {
+    for (const whens of [['next', 'last'], ['last', 'next']] as const) {
+      output = new FakeOutput();
+      music = create();
+      await queued('a', 'b');
+      const asked = clock() - 2_000;
+      const results = await Promise.all(whens.map((when) => music.play('g', 'vc', 'x', { requestedAt: asked, when })));
+      expect(order()).toBe('a x b');
+      // One of the two calls placed it, and the other found it there or moved it up.
+      expect(results.filter((result) => result.alreadyQueued || result.moved)).toHaveLength(1);
+      expect(results.every((result) => result.track.id === 3)).toBe(true);
+    }
+  });
+
+  it('moves a song up for someone who asks for it next while another asked for it plainly at the same moment', async () => {
+    await queued('a', 'b', 'c');
+    const alice = clock() - 2_000;
+    expect(await music.play('g', 'vc', 'x', { requestedAt: alice, by: 'Alice' })).toMatchObject({ position: 3, alreadyQueued: false });
+    const result = await music.play('g', 'vc', 'x', { requestedAt: alice + 500, by: 'Bob', when: 'next' });
+    expect(result).toMatchObject({ position: 1, moved: true, alreadyQueued: false, track: { requestedBy: 'Alice' } });
+    expect(order()).toBe('a x b c');
+    // Asked for next by both: it is there already.
+    expect(await music.play('g', 'vc', 'x', { requestedAt: alice + 800, by: 'Cara', when: 'next' })).toMatchObject({ position: 1, alreadyQueued: true });
+    expect(order()).toBe('a x b c');
+  });
+
+  it('starts a song once when two people ask for it now at the same moment, however soon the player moves on', async () => {
+    for (const idleLater of [false, true]) {
+      output = new FakeOutput();
+      output.idleLater = idleLater;
+      music = create();
+      await queued('a', 'b');
+      const alice = clock() - 2_000;
+      const first = await music.play('g', 'vc', 'x', { requestedAt: alice, by: 'Alice', when: 'now' });
+      const second = await music.play('g', 'vc', 'x', { requestedAt: alice + 500, by: 'Bob', when: 'now' });
+      expect(first).toMatchObject({ position: 0, alreadyQueued: false, replaced: { title: 'Song a' } });
+      expect(second).toMatchObject({ position: 0, alreadyQueued: true, track: { requestedBy: 'Alice' } });
+      await flush();
+      // Not started over for Bob.
+      expect(output.played).toEqual(['Song a', 'Song x']);
+      expect(order()).toBe('x b');
+    }
+  });
+
+  it('plays a song now for someone, though another asked for it next at the same moment', async () => {
+    await queued('a', 'b');
+    const alice = clock() - 2_000;
+    await music.play('g', 'vc', 'x', { requestedAt: alice, by: 'Alice', when: 'next' });
+    const result = await music.play('g', 'vc', 'x', { requestedAt: alice + 500, by: 'Bob', when: 'now' });
+    expect(result).toMatchObject({ position: 0, moved: true, replaced: { title: 'Song a' } });
+    await flush();
+    expect(output.played).toEqual(['Song a', 'Song x']);
+    expect(order()).toBe('x b');
+  });
+
+  it('moves a waiting song by its id, and not the song playing', async () => {
+    await queued('a', 'b', 'c', 'd');
+    expect(music.move('g', 4, 1)).toMatchObject({ position: 1, track: { title: 'Song d' } });
+    expect(order()).toBe('a d b c');
+    // Past the end is last.
+    expect(music.move('g', 4, 99)).toMatchObject({ position: 3 });
+    expect(order()).toBe('a b c d');
+    expect(music.move('g', 2, 2)).toMatchObject({ position: 2, track: { title: 'Song b' } });
+    expect(order()).toBe('a c b d');
+    expect(() => music.move('g', 1, 2)).toThrow('"Song a" is the song playing now');
+    expect(() => music.move('g', 9, 1)).toThrow('No song with id 9 is in the queue');
+    expect(order()).toBe('a c b d');
+    expect(output.played).toEqual(['Song a']);
+  });
+
+  it('removes a waiting song by its id, and skips it if its turn has come', async () => {
+    await queued('a', 'b', 'c');
+    expect(music.remove('g', 2)).toMatchObject({ track: { title: 'Song b' }, wasPlaying: false });
+    expect(order()).toBe('a c');
+    await flush();
+    expect(discarded).toEqual(['Song b']);
+    expect(() => music.remove('g', 2)).toThrow('No song with id 2 is in the queue');
+
+    expect(music.remove('g', 1, { by: 'Alice' })).toMatchObject({ track: { title: 'Song a' }, wasPlaying: true });
+    await flush();
+    expect(output.played).toEqual(['Song a', 'Song c']);
+    expect(order()).toBe('c');
+  });
+
+  it('shuffles the songs still to come and leaves the one playing', async () => {
+    await queued('a', 'b', 'c', 'd');
+    randoms = [0, 0];
+    expect(music.shuffle('g').map((track) => track.title)).toEqual(['Song c', 'Song d', 'Song b']);
+    expect(order()).toBe('a c d b');
+    randoms = [0.99, 0.99];
+    music.shuffle('g');
+    // Every draw kept each song where it was.
+    expect(order()).toBe('a c d b');
+    expect(output.played).toEqual(['Song a']);
+  });
+
+  it('says there is nothing to shuffle with fewer than two songs waiting', async () => {
+    await queued('a');
+    expect(() => music.shuffle('g')).toThrow('Nothing is queued after this song');
+    await music.play('g', 'vc', 'b');
+    expect(() => music.shuffle('g')).toThrow('Only one song is queued after this one');
+  });
+
+  it('clears the songs still to come and lets the one playing finish', async () => {
+    await queued('a', 'b', 'c');
+    expect(music.clearUpcoming('g')).toBe(2);
+    expect(order()).toBe('a');
+    expect(output.state).toBe('playing');
+    expect(finished).toEqual([]);
+    await flush();
+    expect(discarded).toEqual(['Song b', 'Song c']);
+    expect(music.clearUpcoming('g')).toBe(0);
+    music.stop('g');
+    expect(() => music.clearUpcoming('g')).toThrow('There is no song playing.');
+  });
+
+  it('drops songs still being looked up when the queue is cleared, and keeps ones asked for after that', async () => {
+    await queued('a');
+    finding = new Map();
+    const early = settled(music.play('g', 'vc', 'b', { requestedAt: clock() }));
+    clock.advance(2_000);
+    expect(music.clearUpcoming('g', { requestedAt: clock() })).toBe(0);
+    clock.advance(500);
+    const late = settled(music.play('g', 'vc', 'c', { requestedAt: clock() }));
+    await find('b');
+    await find('c');
+    expect(await early).toEqual({ error: '"Song b" wasn\'t added: the queue was cleared after it was asked for.' });
+    expect(await late).toMatchObject({ value: { position: 1 } });
+    expect(order()).toBe('a c');
+    expect(discarded).toEqual(['Song b']);
+  });
+
+  it('stops songs that are still being looked up from starting after the music was stopped', async () => {
+    finding = new Map();
+    const asked = settled(music.play('g', 'vc', 'a', { requestedAt: clock() }));
+    clock.advance(1_000);
+    // Nothing is playing yet, but something is on its way.
+    expect(music.stop('g', { requestedAt: clock() })).toBe(0);
+    await find('a');
+    expect(await asked).toEqual({ error: '"Song a" wasn\'t added: the queue was cleared after it was asked for.' });
+    expect(output.played).toEqual([]);
+    expect(music.status('g').current).toBeUndefined();
+    expect(() => music.stop('g')).toThrow('There is no song playing.');
+  });
+
+  it('plays a song asked for in the same breath as the stop ("stop this and play x")', async () => {
+    await queued('a', 'b');
+    const asked = clock();
+    expect(music.stop('g', { requestedAt: asked })).toBe(2);
+    expect(await music.play('g', 'vc', 'x', { requestedAt: asked })).toMatchObject({ position: 0 });
+    expect(order()).toBe('x');
+  });
+
+  it("sets the call's music volume within its limits, and says what it was", () => {
+    expect(music.volume('g')).toBe(100);
+    expect(music.setVolume('g', 60)).toEqual({ from: 100, to: 60 });
+    expect(output.volume).toBe(60);
+    expect(music.setVolume('g', 500)).toEqual({ from: 60, to: 200 });
+    expect(music.setVolume('g', 0)).toEqual({ from: 200, to: 10 });
+    expect(music.setVolume('g', 66.6)).toEqual({ from: 10, to: 67 });
+    expect(music.volume('g')).toBe(67);
+
+    inCall = false;
+    expect(music.volume('g')).toBe(100);
+    expect(() => music.setVolume('g', 50)).toThrow("I'm not in a voice channel");
+    expect(output.volume).toBe(67);
+  });
+
+  it("describes the queue with each song's id and who asked, and the volume once it has been changed", async () => {
+    expect(music.describe('g')).toBe('nothing playing');
+    await music.play('g', 'vc', 'a', { by: 'Sam' });
+    expect(music.describe('g')).toBe('playing "Song a" (id 1, Sam); nothing queued after it');
+    await music.play('g', 'vc', 'b', { by: 'Alex' });
+    await music.play('g', 'vc', 'c');
+    music.setVolume('g', 80);
+    expect(music.describe('g')).toBe('playing "Song a" (id 1, Sam); up next: 1. "Song b" (id 2, Alex), 2. "Song c" (id 3); volume 80%');
+    music.pause('g');
+    expect(music.describe('g')).toMatch(/^paused "Song a" \(id 1, Sam\); up next: /);
+
+    // A long queue is cut short.
+    for (let song = 4; song <= 16; song++) await music.play('g', 'vc', `s${song}`);
+    expect(music.describe('g')).toMatch(/12\. "Song s13" \(id 13\), and 3 more; volume 80%$/);
+    music.stop('g');
+    expect(music.describe('g')).toBe('nothing playing; volume 80%');
+  });
+
+  it('numbers songs through the call, and starts again at 1 in the next call', async () => {
+    await queued('a', 'b');
+    music.stop('g');
+    expect((await music.play('g', 'vc', 'c')).track.id).toBe(3);
+    music.detach('g');
+    expect((await music.play('g', 'vc', 'd')).track.id).toBe(1);
   });
 });

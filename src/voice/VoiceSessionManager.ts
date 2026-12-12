@@ -166,6 +166,10 @@ export class VoiceSessionManager implements MusicHost {
     return session.music;
   }
 
+  currentOutput(guildId: string): MusicOutput | undefined {
+    return this.get(guildId)?.music;
+  }
+
   queueFinished(guildId: string): void {
     const session = this.get(guildId);
     // Stay if the assistant is listening; otherwise leave like a plain music bot.

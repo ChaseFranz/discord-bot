@@ -142,6 +142,83 @@ describe('AudioMixer', () => {
     expect(back.slice(41).every((packet, index) => packet.equals(music[141 + index]!))).toBe(true);
   });
 
+  it('turns the music down or up when its volume is changed, over a few frames, and passes it on untouched again at the default', () => {
+    const music = tone(MUSIC_HZ, 120);
+    const full = levelOf(heard(play(music.slice(0, 20))).at(-1)!, MUSIC_HZ);
+    expect(bitrates).toEqual([]);
+
+    mixer.setMusicVolume(-10);
+    const quieter = heard(play(music.slice(20, 50))).map((pcm) => levelOf(pcm, MUSIC_HZ));
+    // A fade, not a jump: part of the way after 4 frames, all the way after 10.
+    expect(quieter[3]!).toBeLessThan(full - 2);
+    expect(quieter[3]!).toBeGreaterThan(full - 8);
+    for (const level of quieter.slice(10)) expect(Math.abs(level - (full - 10))).toBeLessThan(1);
+
+    mixer.setMusicVolume(6);
+    const louder = heard(play(music.slice(50, 80))).map((pcm) => levelOf(pcm, MUSIC_HZ));
+    for (const level of louder.slice(15)) expect(Math.abs(level - (full + 6))).toBeLessThan(1);
+
+    mixer.setMusicVolume(0);
+    const back = play(music.slice(80, 120));
+    expect(back.slice(5).every((packet, index) => packet.equals(music[85 + index]!))).toBe(true);
+  });
+
+  it('holds music that is turned up under full scale instead of clipping it', () => {
+    /** The loudest sample in a frame. */
+    const peakOf = (pcm: Buffer) => {
+      let peak = 0;
+      for (let at = 0; at + 2 <= pcm.length; at += 2) peak = Math.max(peak, Math.abs(pcm.readInt16LE(at)));
+      return peak;
+    };
+    // Loud music (peaks at 80% of full scale), asked for about twice as loud: more than three times the signal.
+    const loud = tone(MUSIC_HZ, 80, 0.8);
+    const full = levelOf(heard(play(loud.slice(0, 20))).at(-1)!, MUSIC_HZ);
+    mixer.setMusicVolume(10);
+    const limited = heard(play(loud.slice(20, 80))).slice(15);
+    for (const pcm of limited) {
+      // As loud as fits (a little is the codec's own doing), and no more.
+      expect(peakOf(pcm)).toBeLessThan(31_500);
+      expect(levelOf(pcm, MUSIC_HZ)).toBeGreaterThan(full);
+      expect(levelOf(pcm, MUSIC_HZ)).toBeLessThan(full + 2);
+      // Still a clean tone: clipping would put a third of it at three times the pitch (about 10 dB down).
+      expect(levelOf(pcm, MUSIC_HZ * 3)).toBeLessThan(levelOf(pcm, MUSIC_HZ) - 30);
+    }
+  });
+
+  it('turns quiet music up by all that was asked, and lets go of a loud part slowly once it has passed', () => {
+    const quiet = tone(MUSIC_HZ, 100, 0.1);
+    const fullQuiet = levelOf(heard(play(quiet.slice(0, 20))).at(-1)!, MUSIC_HZ);
+    mixer.setMusicVolume(10);
+    const up = heard(play(quiet.slice(20, 40))).map((pcm) => levelOf(pcm, MUSIC_HZ));
+    expect(Math.abs(up.at(-1)! - (fullQuiet + 10))).toBeLessThan(1);
+
+    // A loud part: held down by about 9 dB. Then quiet again: it comes back over about 600 ms, not at once.
+    play(tone(MUSIC_HZ, 20, 0.8));
+    const after = heard(play(quiet.slice(40, 100))).map((pcm) => levelOf(pcm, MUSIC_HZ));
+    expect(after[5]!).toBeLessThan(fullQuiet + 10 - 4);
+    expect(after[15]!).toBeGreaterThan(after[5]! + 2);
+    expect(Math.abs(after[50]! - (fullQuiet + 10))).toBeLessThan(1);
+  });
+
+  it('keeps ducked music as quiet as it would be at the default volume when turned up, and quieter still when turned down', () => {
+    const music = tone(MUSIC_HZ, 140, 0.1);
+    const full = levelOf(heard(play(music.slice(0, 20))).at(-1)!, MUSIC_HZ);
+
+    mixer.setMusicVolume(10);
+    mixer.setDucked(true);
+    const turnedUp = heard(play(music.slice(20, 60))).map((pcm) => levelOf(pcm, MUSIC_HZ));
+    expect(Math.abs(turnedUp.at(-1)! - (full - DUCK_DB))).toBeLessThan(1.5);
+
+    mixer.setMusicVolume(-10);
+    const turnedDown = heard(play(music.slice(60, 100))).map((pcm) => levelOf(pcm, MUSIC_HZ));
+    expect(Math.abs(turnedDown.at(-1)! - (full - 10 - DUCK_DB))).toBeLessThan(1.5);
+
+    // The voice done, it comes back up to the volume it was set to.
+    mixer.setDucked(false);
+    const back = heard(play(music.slice(100, 140))).map((pcm) => levelOf(pcm, MUSIC_HZ));
+    expect(Math.abs(back.at(-1)! - (full - 10))).toBeLessThan(1.5);
+  });
+
   it('mixes at the bitrate the channel has when mixing starts', () => {
     const music = tone(MUSIC_HZ, 40);
     mixer.setDucked(true);

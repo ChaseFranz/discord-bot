@@ -1,6 +1,12 @@
 import type { Readable } from 'node:stream';
 
 export interface Track {
+  /**
+   * Its id in the call's queue ("id 12"), given when it is queued. It stays the same wherever the
+   * song moves to, so it says which song is meant even after the queue has moved on. It is not the
+   * song's place in the queue: the assistant is shown both, and must not mix them up.
+   */
+  id?: number;
   title: string;
   url: string;
   durationSeconds?: number;
@@ -35,6 +41,10 @@ export interface MusicOutput {
   pause(): boolean;
   /** Returns false if it wasn't paused. */
   resume(): boolean;
+  /** How loud music plays here, in percent of the default (see volume.ts). A new call starts at the default. */
+  readonly volume: number;
+  /** Changes it from now on, mid-song included. */
+  setVolume(percent: number): void;
   /** Fires when the current track finishes (or is stopped). Returns an unsubscribe function. */
   onIdle(listener: () => void): () => void;
   onError(listener: (error: Error) => void): () => void;
@@ -44,6 +54,8 @@ export interface MusicOutput {
 export interface MusicHost {
   /** Ensures the bot is connected to `voiceChannelId` and returns that guild's music output. */
   ensureOutput(guildId: string, voiceChannelId: string): Promise<MusicOutput>;
+  /** The music output of the call the bot is in, in that guild; undefined when it is in none. Never joins one. */
+  currentOutput(guildId: string): MusicOutput | undefined;
   /** Called when a guild's queue runs out, so the host can leave if nothing else needs the channel. */
   queueFinished(guildId: string): void;
 }

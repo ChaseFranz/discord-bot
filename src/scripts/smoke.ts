@@ -111,6 +111,7 @@ async function smokeClaude(): Promise<void> {
   });
   const noMusicHost: MusicHost = {
     ensureOutput: async () => { throw new MusicError('Music is not available in the smoke test.'); },
+    currentOutput: () => undefined,
     queueFinished: () => undefined,
   };
   const noTracks: TrackSource = { resolve: async () => null, open: async () => { throw new Error('unused'); } };

@@ -71,6 +71,10 @@ export function httpCommandContext(
 ): CommandContext {
   const user = interaction.member.user;
   const original = Routes.webhookMessage(deps.applicationId, interaction.token, '@original');
+  // With a subcommand (/queue move), the options people filled in are the subcommand's own.
+  const first = interaction.data.options?.[0];
+  const subcommand = first?.type === ApplicationCommandOptionType.Subcommand ? first : undefined;
+  const options = subcommand ? (subcommand.options ?? []) : (interaction.data.options ?? []);
   return {
     commandName: interaction.data.name,
     guildId: interaction.guild_id,
@@ -80,9 +84,14 @@ export function httpCommandContext(
     requestedAt: snowflakeTime(interaction.id),
     channelId: interaction.channel?.id ?? interaction.channel_id ?? '',
     channelName: interaction.channel && 'name' in interaction.channel ? (interaction.channel.name ?? undefined) : undefined,
+    subcommand: subcommand?.name ?? null,
     string: (name) => {
-      const option = interaction.data.options?.find((candidate) => candidate.name === name);
+      const option = options.find((candidate) => candidate.name === name);
       return option && option.type === ApplicationCommandOptionType.String ? option.value : null;
+    },
+    integer: (name) => {
+      const option = options.find((candidate) => candidate.name === name);
+      return option && option.type === ApplicationCommandOptionType.Integer ? option.value : null;
     },
     editReply: async (reply) => {
       await afterAcknowledged(() => deps.rest.patch(original, body(reply), { auth: false }));

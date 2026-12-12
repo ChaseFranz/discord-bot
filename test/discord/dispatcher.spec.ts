@@ -16,6 +16,8 @@ function commandContext(replies: Reply[]): CommandContext {
     channelId: 'c',
     channelName: 'general',
     string: () => null,
+    subcommand: null,
+    integer: () => null,
     editReply: async (reply) => {
       replies.push(reply);
     },

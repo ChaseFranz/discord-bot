@@ -1,6 +1,6 @@
 # Queue control and DJ mode: one-pager
 
-Status: plan agreed on 2026-12-12. Nothing here is built yet.
+Status: plan agreed on 2026-12-12. Part 1 (queue and volume control) is built. Part 2 (DJ mode) is not built yet.
 
 ## Why
 
@@ -36,6 +36,8 @@ Today the queue only supports add to the end, skip, pause, resume, stop and list
 | 4 | Does queue control ship on main first? | Yes. |
 | 5 | Is volume control in scope? | Yes, in Part 1, and it works without DJ mode. Music starts at a default volume, and people adjust it on demand during a call. |
 | 6 | Does the DJ get its own voice or name? | No. It's still Nimbus, wearing an extra hat: same voice, more upbeat style. |
+| 7 | What is the volume range? | 10% to 200% of the default, as proposed in the plan. Music turned up is limited so it doesn't distort. |
+| 8 | Is a volume change remembered? | For the call only, as proposed in the plan. The next call starts at the default. |
 
 ## Part 1: queue and volume control (goes to main)
 
@@ -56,17 +58,21 @@ Today the queue only supports add to the end, skip, pause, resume, stop and list
 
 - **Voice.** Nimbus picks the song people mean from how they say it: by title, artist, who asked for it, or place ("the last one", "the next one"). If two songs fit, it asks.
 - **Anyone can.** Anyone in the call may move or remove any song, whoever asked for it.
-- **Timing.** A request acts on the queue as it was when the person started speaking, like skip does today. A song that started in the meantime is not moved or removed by mistake.
-- **Songs still being looked up.** Moving or removing works on songs that are still being found, since a lookup takes a few seconds.
+- **Timing.** Every queued song gets an id that stays with it, and Nimbus names songs to its tools by id. So a request hits the song the person meant even if the queue moved on while they were speaking. If that song has started playing by then, "remove" skips it and "move" says it is already on.
+- **Songs still being looked up.** A lookup takes a few seconds. Stopping the music or clearing the queue also drops songs that are still being looked up, so they don't start playing afterwards. A song asked for after the stop or clear still plays. Moving or removing a song works once it has been found.
+- **Several songs at once.** "Play A and B next" plays A, then B, then the rest of the queue. "Play A and B now" starts A at once, with B after it.
+- **Already queued.** Asking for a song "next" or "now" that is already waiting moves it up. It isn't queued twice.
 - **Volume.**
   - Music starts each call at the default volume, which is the level it plays at today.
   - People can ask for quieter or louder, in steps ("a bit") or as an amount ("20% quieter", "half").
+  - Percent means how loud it sounds: 50% sounds about half as loud (10 dB down), 200% about twice as loud. The range is 10% to 200%.
+  - Music that is turned up is held just under full scale instead of distorting. While Nimbus talks over it, music is never louder than it would be at the default volume.
   - A change applies at once, mid-song, and lasts for the rest of the call. The next call starts at the default again.
   - It changes the music only. Nimbus's own voice stays as it is.
-- **Slash commands** (proposal):
+- **Slash commands:**
   - `/play query when:[Last | Next | Now]`, with Last as the default.
-  - `/queue show`, `/queue move from to`, `/queue remove position`, `/queue shuffle`, `/queue clear`.
-  - `/volume percent`, where 100 is the default.
+  - `/queue show`, `/queue move from to`, `/queue remove position`, `/queue shuffle`, `/queue clear`. Places are the ones `/queue show` lists. Plain `/queue` becomes `/queue show`, because Discord doesn't allow both.
+  - `/volume percent`, where 100 is the default. Without a number it shows the volume.
 - **Feedback.** After a change, Nimbus confirms in a few words what happened ("Deftones is up next.").
 
 ## Part 2: DJ mode (prototype on `feature/dj-mode`)
@@ -140,5 +146,4 @@ DJ mode is Nimbus wearing an extra hat. It's the same Nimbus with the same voice
 
 ## Open questions
 
-1. **Volume range.** Proposed: 10% to 200% of the default, with anything above 100% limited so it doesn't distort.
-2. **Volume memory.** Proposed: a change lasts for the call only. The alternative is to remember it per server.
+None at the moment. The two that were open (volume range and volume memory) were built as the plan proposed: see decisions 7 and 8. Both are easy to change.
