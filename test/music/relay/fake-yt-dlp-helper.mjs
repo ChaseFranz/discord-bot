@@ -2,7 +2,8 @@
 // Stands in for yt-dlp when the real helper script is tested. What it does depends on the target:
 // a target with "nothing" in it finds nothing, "unavailable" fails, "endless" never stops sending,
 // "live" is a live stream (a burst, then a trickle for as long as it is left running, and only
-// with ffmpeg), and anything else is a 600,000-byte "song" whose bytes follow a known pattern.
+// with ffmpeg), and anything else is a 600,000-byte "song" whose bytes follow a known pattern
+// ("slow": found at once, but its first byte comes only after FAKE_YT_DLP_SLOW_MS, default 4 s).
 import { writeFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
@@ -48,4 +49,5 @@ if (target.includes('endless')) {
     await pause(20);
   }
 }
+if (target.includes('slow')) await pause(Number(process.env.FAKE_YT_DLP_SLOW_MS ?? 4_000));
 for (let sent = 0; sent < 600_000; sent += 50_000) await write(pattern(sent, 50_000));

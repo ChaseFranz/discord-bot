@@ -28,14 +28,15 @@ const NO_LONGER_WANTED = 'no longer wanted';
 /** A helper asks for work every few seconds, so one that is running has taken the job by now. */
 const CLAIM_PATIENCE_MS = 12_000;
 /**
- * Unless it is busy with this server's other songs (a helper takes a few at a time, each until it has
- * been sent): then a job may wait this long, which is still short of when it would be too old to hand
- * out (JOB_FRESH_MS).
+ * Unless it is busy with this server's other songs (a helper takes only a few at a time: before
+ * version 1.3.0, each until it had been sent): then a job may wait this long, which is still short
+ * of when it would be too old to hand out (JOB_FRESH_MS).
  */
 const BUSY_CLAIM_PATIENCE_MS = 25_000;
 /**
- * Songs looked up at once, which is what one helper takes at a time. More would only wait to be
- * taken, and could go stale doing so; they wait here instead, without a clock running.
+ * Songs looked up at once, which is what one helper looks up at a time (MAX_FINDING in the helper;
+ * from version 1.3.0 it downloads songs already found alongside). More would only wait to be taken,
+ * and could go stale doing so; they wait here instead, without a clock running.
  */
 export const LOOKUPS_AT_ONCE = 3;
 /** How long a helper may go without reporting anything new before the bot gives up on it. */

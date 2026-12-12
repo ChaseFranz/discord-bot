@@ -26,7 +26,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 /** How much audio goes up in each request: small enough that playback starts within a second or two. */
 const CHUNK_BYTES = 256 * 1024;
 /**
@@ -34,8 +34,13 @@ const CHUNK_BYTES = 256 * 1024;
  * in only as fast as it plays, and waiting to fill a whole piece would leave Nimbus with nothing to play.
  */
 const FLUSH_MS = 2_000;
-/** Songs fetched at the same time, at most (people sometimes queue several at once). */
-const MAX_JOBS = 3;
+/**
+ * Songs being looked up at the same time, at most (people sometimes queue several at once). Once
+ * one is found, the next can be looked up while it downloads: it is the looking up that people wait for.
+ */
+const MAX_FINDING = 3;
+/** Songs downloading at the same time, at most, looked-up ones included. */
+const MAX_JOBS = 6;
 const YT_DLP_RELEASES = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download';
 /** yt-dlp is brought up to date this often, and whenever a song fails. */
 const UPDATE_EVERY_MS = 24 * 60 * 60 * 1000;
@@ -60,7 +65,10 @@ const home = process.env.NIMBUS_HELPER_HOME || join(homedir(), '.nimbus-music-he
 /** Started by install.sh or install.ps1 (the line /musichelper gives) rather than as a file by hand: hints say how to start it that way. */
 const viaInstaller = process.env.NIMBUS_HELPER_INSTALLER === '1';
 const configFile = join(home, 'config.json');
+/** yt-dlp for each song being fetched, by job id. */
 const running = new Map();
+/** The jobs among them still being looked up: which video it is isn't known yet. */
+const finding = new Set();
 let stopping = false;
 
 function say(message) {
@@ -338,6 +346,7 @@ async function fetchSong(config, ytDlp, ffmpeg, job) {
     { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' },
   );
   running.set(job.id, child);
+  finding.add(job.id);
   let stderr = '';
   child.stderr.on('data', (chunk) => (stderr = (stderr + chunk).slice(-4_000)));
   const exited = new Promise((resolve) => {
@@ -361,6 +370,7 @@ async function fetchSong(config, ytDlp, ffmpeg, job) {
       stopChild(child);
       return;
     }
+    finding.delete(job.id);
     // yt-dlp adds the date and time to a live stream's title.
     title = (live ? String(details.title ?? '').replace(/ \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/, '') : details.title) || details.id;
     say(`Fetching "${title}"${live ? ' (a live stream: it is sent for as long as someone is listening)' : ''}`);
@@ -453,6 +463,7 @@ async function fetchSong(config, ytDlp, ffmpeg, job) {
   } finally {
     clearInterval(watching);
     running.delete(job.id);
+    finding.delete(job.id);
     stopChild(child);
     rmSync(detailsFile, { force: true });
   }
@@ -527,7 +538,7 @@ async function main() {
     // Busy: don't take on more than a few songs at once.
     do {
       await sleep(waitMs);
-    } while (running.size >= MAX_JOBS && !stopping);
+    } while ((finding.size >= MAX_FINDING || running.size >= MAX_JOBS) && !stopping);
   }
 }
 

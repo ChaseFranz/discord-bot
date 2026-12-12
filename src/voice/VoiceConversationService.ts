@@ -1,4 +1,4 @@
-import { BudgetExceededError, TurnTimeoutError, type CallTurnReply, type CallTurnRequest } from '../assistant/Assistant.js';
+import { BudgetExceededError, RequestTimeoutError, type CallTurnReply, type CallTurnRequest } from '../assistant/Assistant.js';
 import { CallConversation } from '../assistant/CallConversation.js';
 import type { LineAddress } from '../assistant/prompts.js';
 import type { BargeIn, FollowUps } from '../config/config.js';
@@ -151,6 +151,9 @@ interface CallState {
  * finish (shorter sounds, a cough or an "mm", don't count).
  */
 const STILL_TALKING_MS = 500;
+
+/** Said when a turn starts something slow (finding a song) without having said anything yet. */
+export const ON_IT = 'On it.';
 
 /** The hold that freezes a reply until the next turn has decided what happens to it. */
 const DECISION = 'decision';
@@ -625,11 +628,13 @@ export class VoiceConversationService implements CallListener {
         peoplePresent: session.presentMembers(),
         musicStatus: deps.music.describe(session.guildId),
         onText: (delta) => chunker.push(delta),
-        onToolCall: () => {
+        onToolCall: (_name, { slow }) => {
           turn.acted = true;
           // What it wrote before the tool is all of that message: say it now, not after the tool
           // (finding a song takes seconds).
           chunker.flush();
+          // Nothing written first: rather than seconds of silence, say something.
+          if (slow && !turn.reply) say(ON_IT);
         },
         signal: turn.controller.signal,
       });
@@ -648,8 +653,8 @@ export class VoiceConversationService implements CallListener {
       }
       if (!(error instanceof BudgetExceededError)) {
         failed = true;
-        // A time limit's stack says nothing (it is always the turn loop); its message says what happened.
-        const why = error instanceof TurnTimeoutError ? `${error.name}: ${error.message}` : describeError(error);
+        // A time limit's stack says nothing (it is always the model request); its message says what happened.
+        const why = error instanceof RequestTimeoutError ? `${error.name}: ${error.message}` : describeError(error);
         deps.logger.error(`Assistant failed to answer ${latest.name}: ${why}`);
       }
     }

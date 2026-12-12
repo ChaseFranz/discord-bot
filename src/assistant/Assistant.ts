@@ -46,7 +46,12 @@ export interface AssistantRoute {
   /** Adaptive thinking when true; when false the model answers without thinking first (sooner, but less considered). */
   thinking: boolean;
   maxTokens: number;
-  timeoutMs: number;
+  /**
+   * How long each request to Claude may take. There is no limit on the turn as a whole: its tools
+   * have limits of their own (a song lookup gives up on a helper that doesn't answer), and a turn
+   * that has to wait for them shouldn't fail for it.
+   */
+  requestTimeoutMs: number;
   /** Max web searches per turn; undefined disables web search on this route. */
   webSearchMaxUses: number | undefined;
 }
@@ -92,18 +97,21 @@ export class BudgetExceededError extends Error {
 }
 
 /**
- * A turn ran past its route's time limit (`timeoutMs`), which covers the whole turn: every model
- * request and every tool call. The SDK reports the limit as a plain abort ("Request was aborted."),
- * just like a turn that was cancelled on purpose, so it is renamed to say what really happened.
+ * A request to Claude ran past its route's time limit (`requestTimeoutMs`). The SDK reports that as
+ * a plain abort ("Request was aborted."), just like a turn that was cancelled on purpose, so it is
+ * renamed to say what really happened. `toolCalls` counts the turn's tools that had run by then.
  */
-export class TurnTimeoutError extends Error {
-  override readonly name = 'TurnTimeoutError';
+export class RequestTimeoutError extends Error {
+  override readonly name = 'RequestTimeoutError';
   constructor(
     readonly limitMs: number,
     readonly toolCalls: number,
     options?: ErrorOptions,
   ) {
-    super(`The turn ran past its ${limitMs / 1000} s limit, after ${toolCalls} tool call${toolCalls === 1 ? '' : 's'}.`, options);
+    super(
+      `Claude took longer than ${limitMs / 1000} s to answer, after ${toolCalls} tool call${toolCalls === 1 ? '' : 's'} this turn.`,
+      options,
+    );
   }
 }
 
@@ -154,9 +162,10 @@ export interface CallTurnRequest {
   onText?: (textDelta: string) => void;
   /**
    * Called when a tool is about to run. From then on the turn may have done something (set a
-   * reminder, queued a song), so it can't simply be thrown away and started again.
+   * reminder, queued a song), so it can't simply be thrown away and started again. `slow` says the
+   * tool usually takes seconds (see ToolDefinition.slow).
    */
-  onToolCall?: (name: string) => void;
+  onToolCall?: (name: string, tool: { slow: boolean }) => void;
   /** Aborting stops the turn; respondInCall() then rejects and the conversation is left as it was. */
   signal?: AbortSignal;
 }
@@ -233,7 +242,7 @@ interface LoopRun {
   autoCache: boolean;
   /** What a tool call runs with, or the error to give the model instead of running it. */
   toolFor: (use: BetaToolUseBlock) => { input: unknown; context: ToolContext } | ToolResult;
-  onToolCall: ((name: string) => void) | undefined;
+  onToolCall: ((name: string, tool: { slow: boolean }) => void) | undefined;
   /** End the turn as soon as a tool asks for silence, without going back to the model. */
   endOnSilence: boolean;
 }
@@ -250,10 +259,14 @@ export class Assistant {
   private readonly window: WindowPolicy;
   /** Tools whose calls may run at the same time as the ones next to them (see ToolDefinition.parallel). */
   private readonly parallel: ReadonlySet<string>;
+  /** Tools that usually take seconds (see ToolDefinition.slow). */
+  private readonly slow: ReadonlySet<string>;
 
   constructor(private readonly deps: AssistantDeps) {
     this.window = deps.window ?? DEFAULT_WINDOW;
-    this.parallel = new Set(deps.tools.definitions().filter((definition) => definition.parallel).map((definition) => definition.name));
+    const definitions = deps.tools.definitions();
+    this.parallel = new Set(definitions.filter((definition) => definition.parallel).map((definition) => definition.name));
+    this.slow = new Set(definitions.filter((definition) => definition.slow).map((definition) => definition.name));
     // System prompt and tools are fixed per lane for the life of the process. Each lane runs on its
     // own model, and caches are per model, so separate prompts cost no cache hits. Each has an
     // explicit breakpoint on its system prompt (tools render before it, so they're cached with it).
@@ -530,25 +543,8 @@ export class Assistant {
 
   /** Runs the model, then its tool calls, until it has an answer (or asks for silence in a call). */
   private async runLoop(run: LoopRun): Promise<LoopResult> {
-    const { timeoutMs } = this.lanes[run.modality].route;
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const progress = { toolCalls: 0 };
-    try {
-      return await this.loop(run, run.signal ? AbortSignal.any([timeout, run.signal]) : timeout, progress);
-    } catch (error) {
-      // Which signal fired tells a time limit from a cancelled turn; the error itself can't (the SDK
-      // reports both as APIUserAbortError). A cancel that came after the limit still counts as a cancel.
-      if (timeout.aborted && !run.signal?.aborted) throw new TurnTimeoutError(timeoutMs, progress.toolCalls, { cause: error });
-      throw error;
-    }
-  }
-
-  private async loop(
-    run: LoopRun,
-    signal: AbortSignal,
-    progress: { toolCalls: number },
-  ): Promise<LoopResult> {
     const { deps } = this;
+    const progress = { toolCalls: 0 };
     const lane = this.lanes[run.modality];
     // Once a tool has asked for silence, nothing more from this turn should be heard.
     const onText = run.onText
@@ -564,7 +560,7 @@ export class Assistant {
 
     for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
       run.signal?.throwIfAborted();
-      const message = await this.callModel(lane, run.messages, signal, onText, run.autoCache);
+      const message = await this.callModel(lane, run.messages, run.signal, onText, run.autoCache, progress);
       servedBy = message.model;
       this.logUsage(run.modality, lane.route, message);
       deps.usage?.recordClaude(run.guildId, message.model, claudeUsageFrom(message.usage));
@@ -622,7 +618,7 @@ export class Assistant {
     const prepared = run.toolFor(use);
     let result: ToolResult;
     if ('context' in prepared) {
-      run.onToolCall?.(use.name);
+      run.onToolCall?.(use.name, { slow: this.slow.has(use.name) });
       progress.toolCalls++;
       result = await this.deps.tools.call(use.name, prepared.input, prepared.context);
     } else {
@@ -635,11 +631,15 @@ export class Assistant {
   private async callModel(
     lane: Lane,
     messages: BetaMessageParam[],
-    signal: AbortSignal,
+    cancel: AbortSignal | undefined,
     onText: ((delta: string) => void) | undefined,
     autoCache: boolean,
+    progress: { toolCalls: number },
   ): Promise<BetaMessage> {
     const { route } = lane;
+    // The limit covers the whole request, including any re-issue after a dropped stream.
+    const timeout = AbortSignal.timeout(route.requestTimeoutMs);
+    const signal = cancel ? AbortSignal.any([timeout, cancel]) : timeout;
     const fallbacks = MODELS_WITH_SERVER_FALLBACK.has(route.model);
     const params = {
       model: route.model,
@@ -665,6 +665,9 @@ export class Assistant {
         }
         return await stream.finalMessage();
       } catch (error) {
+        // Which signal fired tells a time limit from a cancelled turn; the error itself can't (the SDK
+        // reports both as APIUserAbortError). A cancel that came with the limit still counts as a cancel.
+        if (timeout.aborted && !cancel?.aborted) throw new RequestTimeoutError(route.requestTimeoutMs, progress.toolCalls, { cause: error });
         // API errors (rate limits, auth, 4xx/5xx after the SDK's own retries) and timeouts are final.
         // Anything else is a dropped stream or an unparseable streamed tool input: re-issue the request,
         // unless part of the reply was already passed on (it would be said twice).

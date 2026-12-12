@@ -57,6 +57,11 @@ export interface CaptureContext {
   /** Told how many seconds of audio were streamed to speech-to-text (what it bills for). */
   onAudioSent?: (seconds: number) => void;
   /**
+   * When they started talking (Discord's "started speaking", on their first packet), if that was
+   * before this capture began: there is a check to make first (may they be listened to?).
+   */
+  startedAt?: number;
+  /**
    * Called as their sound arrives, in 100 ms steps, with how much of it this utterance holds so far:
    * they are talking right now. Silence frames don't count.
    */
@@ -89,7 +94,7 @@ export async function captureUtterance(context: CaptureContext): Promise<Capture
   // Listening ends when the caller says so, or when asking whether they may still be listened to gets a no.
   const withdrawn = new AbortController();
   const signal = context.signal ? AbortSignal.any([context.signal, withdrawn.signal]) : withdrawn.signal;
-  const startedAt = clock();
+  const startedAt = context.startedAt ?? clock();
   const opus = receiver.subscribe(userId, {
     end: { behavior: EndBehaviorType.AfterSilence, duration: options.silenceMs },
   });
@@ -145,15 +150,13 @@ export async function captureUtterance(context: CaptureContext): Promise<Capture
   try {
     const chunks = rechunk(mono, monoBytesFor(CHUNK_MS))[Symbol.asyncIterator]();
 
-    // Hold back the first few hundred ms: coughs and clicks end before this and cost nothing.
+    // Hold back the first few hundred ms of sound: coughs and clicks end before this and cost
+    // nothing. Sound, not just audio: the silence frames Discord sends after a cough don't count.
     const head: Buffer[] = [];
-    let headBytes = 0;
-    const minBytes = monoBytesFor(options.minSpeechMs);
-    while (headBytes < minBytes) {
+    while (soundMs < options.minSpeechMs) {
       const next = await chunks.next();
       if (next.done || signal.aborted) return null;
       head.push(next.value);
-      headBytes += next.value.length;
     }
 
     async function* audio(): AsyncGenerator<Buffer> {

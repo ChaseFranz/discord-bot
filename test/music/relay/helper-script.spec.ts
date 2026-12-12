@@ -178,6 +178,17 @@ describe('the music helper script', () => {
     expect(sizes).toEqual([600_000, 600_000]);
   }, PATIENCE_MS);
 
+  it('looks up the next song while the ones it has found are still downloading', async () => {
+    await connected();
+    // Four songs that are found at once but take seconds to download. Three are looked up at a time,
+    // so the fourth is only asked for once one of the first three has been found.
+    const found = await Promise.all(['slow one', 'slow two', 'slow three', 'slow four'].map((song) => source.resolve(song)));
+    expect(found.map((track) => track?.title)).toEqual(Array(4).fill('jellyfish jam'));
+    // None of them has finished downloading yet.
+    const jobs = await Promise.all(found.map((track) => board.get(GUILD, track!.handle!)));
+    expect(jobs.map((job) => job?.status)).toEqual(['found', 'found', 'found', 'found']);
+  }, PATIENCE_MS);
+
   it('says when nothing was found, and why a video could not be fetched', async () => {
     await connected();
     expect(await source.resolve('nothing like this exists')).toBeNull();

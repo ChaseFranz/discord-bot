@@ -101,6 +101,13 @@ describe('captureUtterance', () => {
     expect(audioMs).toEqual([100, 200, 300]);
   });
 
+  it('times its start from when they started talking, when that was before listening began', async () => {
+    expect(await capture(opusPackets(50), stt('hi'), { startedAt: -40 })).toMatchObject({ startedAt: -40 });
+    // Otherwise from when it began listening: the first reading of the clock.
+    const before = ticks;
+    expect(await capture(opusPackets(50), stt('hi'))).toMatchObject({ startedAt: before + 1 });
+  });
+
   it('resolves to nothing when nothing intelligible was said, or when listening is cancelled', async () => {
     expect(await capture(opusPackets(50), stt(''))).toBeNull();
     const cancelled = new AbortController();
@@ -161,6 +168,24 @@ describe('captureUtterance', () => {
       });
       expect(audioMs).toEqual([100, 200, 300, 400]);
     }, 10_000);
+
+    it('treats a cough as noise even with the silence frames after it making it long enough', async () => {
+      // 300 ms of sound and 100 ms of silence frames: 400 ms of audio, but short of 400 ms of sound.
+      let sent = false;
+      const cough = [...opusPackets(15), ...Array.from({ length: 5 }, () => SILENCE_FRAME)];
+      const utterance = await capture(cough, stt('should not be asked'), {
+        options: { ...DEFAULT_CAPTURE_OPTIONS, minSpeechMs: 400 },
+        onAudioSent: () => (sent = true),
+      });
+      expect(utterance).toBeNull();
+      expect(heardBySpeechToText).toBeUndefined();
+      expect(sent).toBe(false);
+
+      // With a little more sound it counts, and all of it (silence frames too) is transcribed.
+      const word = [...opusPackets(20), ...Array.from({ length: 5 }, () => SILENCE_FRAME)];
+      expect(await capture(word, stt('yeah'), { options: { ...DEFAULT_CAPTURE_OPTIONS, minSpeechMs: 400 } })).toMatchObject({ text: 'yeah', soundMs: 400 });
+      expect(heardBySpeechToText?.bytes).toBe(48_000);
+    });
   });
 
   describe('while someone is still talking', () => {

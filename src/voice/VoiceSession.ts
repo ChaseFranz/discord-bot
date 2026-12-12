@@ -282,7 +282,8 @@ export class VoiceSession {
       // Claim the slot before the (usually instant) admission check so a second 'start' can't race it.
       const controller = new AbortController();
       this.activeCaptures.set(userId, controller);
-      void this.capture(userId, controller, listener);
+      // They started talking now, whatever the admission check takes.
+      void this.capture(userId, controller, listener, this.deps.clock());
     };
     this.speakingListener = onStart;
     this.connection.receiver.speaking.on('start', onStart);
@@ -300,7 +301,7 @@ export class VoiceSession {
     this.activeCaptures.get(userId)?.abort();
   }
 
-  private async capture(userId: string, controller: AbortController, listener: VoiceListener): Promise<void> {
+  private async capture(userId: string, controller: AbortController, listener: VoiceListener, startedAt: number): Promise<void> {
     let heard = false;
     const live = () => !this.destroyed && !controller.signal.aborted;
     try {
@@ -314,6 +315,7 @@ export class VoiceSession {
         clock: this.deps.clock,
         logger: this.deps.logger,
         signal: controller.signal,
+        startedAt,
         // Asked again while they talk, so opting out (or the budget running out) holds mid-sentence.
         stillAllowed: () => this.deps.admitSpeaker(this.guildId, userId),
         onAudioSent: (seconds) => this.deps.meter.recordTranscription(this.guildId, seconds),
