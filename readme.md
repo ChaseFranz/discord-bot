@@ -188,7 +188,7 @@ These can be tuned in `.env` (on AWS, through the `BOT_SETTINGS` variable; see "
 | `FOLLOW_UP_SECONDS` | `8` | How long after a reply that lasts. |
 | `VOICE_SILENCE_MS` | `600` | How long you must be quiet before Nimbus takes what you said as finished. Lower is faster; a pause longer than this splits a sentence in two, which Nimbus joins back together if it hasn't started answering. |
 | `VOICE_BARGE_IN` | `askers` | Whose voice pauses a reply: the `askers` it's answering, `everyone`, or `off` (it finishes, then turns to what was said). |
-| `VOICE_BARGE_IN_MS` | `500` | How much you must say before it pauses. Shorter sounds (a cough, "mm") don't count. |
+| `VOICE_BARGE_IN_MS` | `1000` | How much you must say over a reply before it pauses. Shorter remarks ("yeah", a laugh) don't pause it: it finishes, then answers them if they need it. Saying its name always gets its attention. |
 | `VOICE_ACKNOWLEDGE` | `true` | Say "one sec" to someone who asks while a reply to someone else is playing. |
 | `VOICE_SAVE_TO_THREADS` | `true` | Keep what each person asked in a call, and the reply, in their own typed thread. |
 | `CLAUDE_VOICE_THINKING` | `true` | `false` has Claude answer in calls without thinking first: it starts speaking sooner, but may judge less well when to stay quiet or use a tool. Needs `CLAUDE_VOICE_EFFORT` at `high` or below, and a voice model that allows it (Haiku does; Opus 5.5 always thinks). |

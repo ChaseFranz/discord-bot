@@ -27,6 +27,17 @@ export const LIVE_NEEDS_FFMPEG = 'live-needs-ffmpeg';
 const NO_LONGER_WANTED = 'no longer wanted';
 /** A helper asks for work every few seconds, so one that is running has taken the job by now. */
 const CLAIM_PATIENCE_MS = 12_000;
+/**
+ * Unless it is busy with this server's other songs (a helper takes a few at a time, each until it has
+ * been sent): then a job may wait this long, which is still short of when it would be too old to hand
+ * out (JOB_FRESH_MS).
+ */
+const BUSY_CLAIM_PATIENCE_MS = 25_000;
+/**
+ * Songs looked up at once, which is what one helper takes at a time. More would only wait to be
+ * taken, and could go stale doing so; they wait here instead, without a clock running.
+ */
+export const LOOKUPS_AT_ONCE = 3;
 /** How long a helper may go without reporting anything new before the bot gives up on it. */
 const PROGRESS_PATIENCE_MS = 30_000;
 
@@ -40,6 +51,11 @@ export class HelperTrackSource implements TrackSource {
   private readonly checkEveryMs: number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly every: (ms: number, run: () => void) => () => void;
+  /** Lookups under way, and the ones waiting for one of them to finish. */
+  private lookups = 0;
+  private readonly waitingToLookUp: Array<() => void> = [];
+  /** The last time a helper was seen working on one of this server's songs. */
+  private workedOnAt = -Infinity;
 
   constructor(private readonly deps: HelperTrackSourceDeps) {
     this.checkEveryMs = deps.checkEveryMs ?? 250;
@@ -58,16 +74,37 @@ export class HelperTrackSource implements TrackSource {
     const blocker = await this.deps.desk.blocker();
     if (blocker) throw new MusicError(blocker);
 
-    const id = youTubeVideoId(trimmed);
-    const job = await this.deps.board.post(this.deps.guildId, id ? watchUrl(id) : `ytsearch1:${trimmed}`, this.deps.clock());
-    const found = await this.untilFound(job);
-    if (!found) return null;
-    return {
-      title: found.track!.title,
-      url: watchUrl(found.track!.videoId),
-      ...(found.track!.durationSeconds ? { durationSeconds: found.track!.durationSeconds } : {}),
-      handle: found.id,
-    };
+    await this.startLookup();
+    try {
+      const id = youTubeVideoId(trimmed);
+      const job = await this.deps.board.post(this.deps.guildId, id ? watchUrl(id) : `ytsearch1:${trimmed}`, this.deps.clock());
+      const found = await this.untilFound(job);
+      if (!found) return null;
+      return {
+        title: found.track!.title,
+        url: watchUrl(found.track!.videoId),
+        ...(found.track!.durationSeconds ? { durationSeconds: found.track!.durationSeconds } : {}),
+        handle: found.id,
+      };
+    } finally {
+      this.endLookup();
+    }
+  }
+
+  /** Waits until fewer than LOOKUPS_AT_ONCE lookups are under way, and counts this one in. */
+  private async startLookup(): Promise<void> {
+    if (this.lookups < LOOKUPS_AT_ONCE) {
+      this.lookups++;
+      return;
+    }
+    // The place is handed over by the lookup that ends (see endLookup).
+    await new Promise<void>((resolve) => this.waitingToLookUp.push(resolve));
+  }
+
+  private endLookup(): void {
+    const next = this.waitingToLookUp.shift();
+    if (next) next();
+    else this.lookups--;
   }
 
   async open(track: Track): Promise<Readable> {
@@ -120,13 +157,15 @@ export class HelperTrackSource implements TrackSource {
     };
     for (let job: MusicJob | undefined = posted; ; job = await board.get(guildId, posted.id)) {
       if (!job) throw new MusicError('That request got lost. Please try again.');
+      if (job.status !== 'waiting') this.workedOnAt = clock();
       if (job.status === 'found' || job.status === 'done') return job;
       if (job.status === 'failed') {
         if (job.error === NOTHING_FOUND) return undefined;
         throw new MusicError(this.liveProblem(job) ?? `The music helper couldn't get that: ${job.error ?? 'something went wrong'}`);
       }
       const waited = clock() - job.updatedAt;
-      if (job.status === 'waiting' && waited > CLAIM_PATIENCE_MS) {
+      const busy = clock() - this.workedOnAt < CLAIM_PATIENCE_MS;
+      if (job.status === 'waiting' && waited > (busy ? BUSY_CLAIM_PATIENCE_MS : CLAIM_PATIENCE_MS)) {
         await giveUp("No music helper picked that up. If yours is running, check that it's still connected.");
       }
       if (job.status === 'claimed' && waited > PROGRESS_PATIENCE_MS) {
@@ -174,6 +213,7 @@ export class HelperTrackSource implements TrackSource {
           yield Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
           next++;
           lastProgress = clock();
+          this.workedOnAt = lastProgress;
         }
         if (job.status === 'done') return;
         if (job.status === 'failed') throw new Error(this.liveProblem(job) ?? `The music helper stopped part-way: ${job.error ?? 'unknown error'}`);

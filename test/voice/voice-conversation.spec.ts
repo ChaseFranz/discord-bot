@@ -1,5 +1,5 @@
 import type { CallTurnReply, CallTurnRequest } from '../../src/assistant/Assistant.js';
-import { BudgetExceededError } from '../../src/assistant/Assistant.js';
+import { BudgetExceededError, TurnTimeoutError } from '../../src/assistant/Assistant.js';
 import type { CallMark } from '../../src/assistant/CallConversation.js';
 import type { MusicStatus } from '../../src/music/types.js';
 import type { ConversationMessage, PrivacyLevel } from '../../src/storage/ports.js';
@@ -143,7 +143,15 @@ describe('VoiceConversationService', () => {
       transcriptSessionId,
       presentMembers: () => [{ id: 'u-alice', name: 'Alice' }, { id: 'u-cara', name: 'Cara' }, { id: 'u-sam', name: 'Sam' }],
       resolveMember: async (id: string) => members[id],
-      speak: (text: string) => queue.enqueue('a reply', async () => text),
+      speak: async (text: string) => {
+        let said = false;
+        const prepare = async () => {
+          await synthesis;
+          return text;
+        };
+        await queue.enqueue('a reply', prepare, { started: () => void (said = true) });
+        return said;
+      },
       openReply: () => {
         const speech = openReplySpeech(queue, async (text) => {
           await synthesis;
@@ -209,7 +217,10 @@ describe('VoiceConversationService', () => {
       privacy: { level: async (_guildId: string, userId: string) => privacy[userId] ?? 'full' },
       budget: { isPaused: () => paused },
       wakeWord: new KeywordDetector('nimbus'),
-      logger: Object.assign(silentLogger(), { info: (message: string) => void logged.push(message) }) as VoiceConversationDeps['logger'],
+      logger: Object.assign(silentLogger(), {
+        info: (message: string) => void logged.push(message),
+        error: (message: string) => void logged.push(message),
+      }) as VoiceConversationDeps['logger'],
       clock,
       assistantName: 'Nimbus',
       botUserId: () => 'u-nimbus',
@@ -219,7 +230,6 @@ describe('VoiceConversationService', () => {
       bargeIn: 'askers',
       bargeInMs: 500,
       acknowledge: true,
-      silenceMs: 600,
       ...overrides,
     };
     service = new VoiceConversationService(deps);
@@ -244,11 +254,14 @@ describe('VoiceConversationService', () => {
   });
   afterEach(() => db.close());
 
-  /** Someone finishes saying `text`, `afterMs` after the last thing that happened. It took them a second to say. */
-  const hears = async (userId: string, text: string, afterMs = 2_000) => {
+  /**
+   * Someone finishes saying `text`, `afterMs` after the last thing that happened. It took them a
+   * second to say, and was `soundMs` of sound: by default more than a passing remark.
+   */
+  const hears = async (userId: string, text: string, afterMs = 2_000, soundMs = 800) => {
     clock.advance(afterMs);
     const endedAt = clock();
-    await service.utterance(session, { userId, text, startedAt: endedAt - 1_000, lastAudioAt: endedAt - 700, endedAt });
+    await service.utterance(session, { userId, text, startedAt: endedAt - 1_000, lastAudioAt: endedAt - 700, inputEndedAt: endedAt - 100, soundMs, endedAt });
     await settle();
   };
   /** Someone has been talking for `audioMs` of their current utterance. */
@@ -294,7 +307,7 @@ describe('VoiceConversationService', () => {
       scripts.push(turn.script);
       clock.advance(1_000);
       const at = clock();
-      await service.utterance(session, { userId: 'u-alice', text: 'Nimbus, hi', startedAt: at - 800, lastAudioAt: at - 600, endedAt: at });
+      await service.utterance(session, { userId: 'u-alice', text: 'Nimbus, hi', startedAt: at - 800, lastAudioAt: at - 600, inputEndedAt: at - 50, soundMs: 200, endedAt: at });
       // No timers, no waiting for more: the turn is already with Claude.
       expect(turns).toHaveLength(1);
       turn.open();
@@ -450,6 +463,52 @@ describe('VoiceConversationService', () => {
       expect(events.at(-1)).toBe('release music');
     });
 
+    it('keeps the apology on record once it has been said, so the next turn knows', async () => {
+      scripts.push(fails(new TurnTimeoutError(60_000, 10)));
+      await hears('u-alice', 'Nimbus, queue up ten more songs');
+      // A time limit is named as one, without a stack that would only point at the turn loop.
+      expect(logged).toContain('Assistant failed to answer Alice: TurnTimeoutError: The turn ran past its 60 s limit, after 10 tool calls.');
+      expect(await lines()).toEqual(['Alice: Nimbus, queue up ten more songs']);
+      await clipEnds();
+      expect((await lines()).at(-1)).toBe('*Nimbus: Sorry, something went wrong on my end.');
+
+      scripts.push(says('All ten are queued.'));
+      await hears('u-cara', 'Nimbus, did that work?');
+      expect(turns[1]!.saw).toContain('Nimbus (you, announcing): Sorry, something went wrong on my end.');
+    });
+
+    it('keeps an apology that was never heard off the record', async () => {
+      let ready!: () => void;
+      synthesis = new Promise<void>((resolve) => (ready = resolve));
+      scripts.push(fails());
+      await hears('u-alice', 'Nimbus, hello');
+      // Stopped while it was still being prepared: it is dropped, never said.
+      session.stopSpeaking();
+      ready();
+      await settle();
+      expect(played()).toEqual([]);
+      expect(await lines()).toEqual(['Alice: Nimbus, hello']);
+    });
+
+    it('says what it wrote before a tool at once, not once the tool is done', async () => {
+      let found!: () => void;
+      scripts.push(async (request, mark) => {
+        request.onText?.('Yeah, some Creed.');
+        request.onToolCall?.('play_music');
+        // Finding the songs takes a few seconds.
+        await new Promise<void>((resolve) => (found = resolve));
+        request.onText?.('All five are in.');
+        request.conversation.reply(mark, spoken('Yeah, some Creed. All five are in.'));
+        return answer('Yeah, some Creed.\n\nAll five are in.');
+      });
+      await hears('u-cara', 'Nimbus, queue up five Creed songs');
+      expect(played()).toEqual(['Yeah, some Creed.']);
+      found();
+      await settle();
+      await clipEnds();
+      expect(played()).toEqual(['Yeah, some Creed.', 'All five are in.']);
+    });
+
     it('ignores other bots', async () => {
       await hears('u-bot', 'Nimbus, hello');
       expect(turns).toHaveLength(0);
@@ -475,7 +534,7 @@ describe('VoiceConversationService', () => {
       await hears('u-alice', 'Nimbus, hi');
       expect(logged.find((message) => message.startsWith('Timing for Alice'))).toBe(
         'Timing for Alice: 700 ms from the end of their speech to the reply ' +
-          '(transcript 700 ms, of which 600 ms waiting out silence; first sentence 0 ms; speech 0 ms).',
+          '(transcript 700 ms: 600 ms waiting out silence, 100 ms for the final transcript; first sentence 0 ms; speech 0 ms).',
       );
     });
   });
@@ -546,6 +605,17 @@ describe('VoiceConversationService', () => {
       expect(played()).toEqual(['The weather where?', 'Sunny in Chicago.']);
       await clipEnds();
       expect((await lines()).filter((line) => line.startsWith('*'))).toEqual(['*Nimbus: The weather where?', '*Nimbus: Sunny in Chicago.']);
+    });
+
+    it('holds a reply nobody has heard yet for someone still talking, however long a remark has to be to pause one', async () => {
+      start({ bargeInMs: 1_000 });
+      const reply = gated(says('It depends where.'));
+      scripts.push(reply.script);
+      await hears('u-alice', "Nimbus, what's the weather");
+      talks('u-alice', 600);
+      reply.open();
+      await settle();
+      expect(played()).toEqual([]);
     });
 
     it('speaks the held reply after all if what they added changes nothing', async () => {
@@ -670,6 +740,43 @@ describe('VoiceConversationService', () => {
       await hears('u-alice', 'wait, Saturday not Sunday', 1_500);
       expect(turns[2]!.saw).toContain('Alice (while you were talking): wait, Saturday not Sunday');
       expect(played().at(-1)).toBe('Right, Saturday at eight.');
+    });
+
+    it('plays on over a short remark, and shows it to Claude once the reply is over', async () => {
+      await midReply();
+      talks('u-alice', 400); // a "yeah": not enough to pause the reply
+      scripts.push(staysQuiet());
+      await hears('u-alice', 'yeah', 1_000, 400);
+      // Not paused, and nothing to decide yet: the reply carries on as if nothing had been said.
+      expect(sink.events).not.toContain('pause');
+      expect(turns).toHaveLength(1);
+      await clipEnds(2);
+      expect(played()).toEqual(['It opens at nine on Sunday.', 'Parking is free there.', 'Bring a jacket though.']);
+      expect((await lines()).filter((line) => line.startsWith('*'))).toEqual([
+        '*Nimbus: It opens at nine on Sunday. Parking is free there. Bring a jacket though.',
+      ]);
+      // Then Claude sees it, without a note about being interrupted: all of the reply was heard.
+      expect(turns).toHaveLength(2);
+      expect(turns[1]!.saw).toContain('Alice (while you were talking): yeah');
+      expect(turns[1]!.saw).not.toContain('bot_note');
+      expect(logged).toContain('Stayed quiet: nothing in what Alice said needed a reply.');
+    });
+
+    it('still stops for a short remark that says its name', async () => {
+      await midReply();
+      scripts.push(staysQuiet());
+      await hears('u-alice', 'Nimbus, nice', 1_000, 400);
+      expect(sink.events.slice(-2)).toEqual(['pause', 'resume']);
+      expect(turns[1]!.saw).toContain('<bot_note>You were interrupted while speaking.');
+    });
+
+    it('waits for a full second of talking over it before it pauses, by default', async () => {
+      start({ bargeInMs: 1_000 });
+      await midReply();
+      talks('u-alice', 900);
+      expect(sink.events).not.toContain('pause');
+      talks('u-alice', 1_000);
+      expect(sink.events.at(-1)).toBe('pause');
     });
 
     it('carries on when the sound turns out to be nothing', async () => {
@@ -859,7 +966,9 @@ describe('VoiceConversationService', () => {
       // They started a second before the reply finished, and stopped a second after.
       clock.advance(1_000);
       const endedAt = clock();
-      await service.utterance(session, { userId: 'u-alice', text: 'and in an hour?', startedAt: endedAt - 2_000, lastAudioAt: endedAt - 700, endedAt });
+      await service.utterance(session, {
+        userId: 'u-alice', text: 'and in an hour?', startedAt: endedAt - 2_000, lastAudioAt: endedAt - 700, inputEndedAt: endedAt - 100, soundMs: 1_300, endedAt,
+      });
       await settle();
       expect(turns).toHaveLength(2);
     });

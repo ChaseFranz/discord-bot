@@ -1,7 +1,15 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { BetaMessage, BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { z } from 'zod';
-import { Assistant, BudgetExceededError, type AssistantRoute, type CallAsker, type CallTurnRequest, type MessagesApi } from '../../src/assistant/Assistant.js';
+import {
+  Assistant,
+  BudgetExceededError,
+  TurnTimeoutError,
+  type AssistantRoute,
+  type CallAsker,
+  type CallTurnRequest,
+  type MessagesApi,
+} from '../../src/assistant/Assistant.js';
 import { CallConversation } from '../../src/assistant/CallConversation.js';
 import type { CallLine, LineAddress } from '../../src/assistant/prompts.js';
 import { NativeToolProvider, defineTool } from '../../src/assistant/tools/nativeTool.js';
@@ -789,6 +797,140 @@ describe('Assistant', () => {
       await expect(makeAssistant().respondInCall(callTurn(other, [ALICE], { signal: stop.signal }))).rejects.toThrow();
       expect(fake.requests).toHaveLength(1);
       expect(other.messages().map((m) => m.role)).toEqual(['user']);
+    });
+
+    describe('several tool calls in one reply', () => {
+      /** `fetch` may run alongside other fetches (and takes until the test says); `note` may not. */
+      const withSlowFetch = () => {
+        const events: string[] = [];
+        const pending = new Map<string, () => void>();
+        const assistant = new Assistant({
+          messages: fake, conversations, settings, logger: silentLogger(), clock: fakeClock(), assistantName: 'Nimbus', timeZone: 'UTC', routes,
+          tools: new ToolRegistry([
+            new NativeToolProvider('test', [
+              defineTool({
+                name: 'fetch', description: 'Fetch.', input: z.object({ what: z.string() }), parallel: true,
+                run: async ({ what }) => {
+                  events.push(`start ${what}`);
+                  await new Promise<void>((resolve) => pending.set(what, resolve));
+                  events.push(`end ${what}`);
+                  return `got ${what}`;
+                },
+              }),
+              defineTool({ name: 'note', description: 'Note.', input: z.object({}), run: async () => (events.push('note'), 'noted') }),
+            ]),
+          ]),
+        });
+        const finish = async (what: string) => {
+          await settle();
+          pending.get(what)!();
+          await settle();
+        };
+        return { assistant, events, finish };
+      };
+      const calls = (...uses: Array<[string, Record<string, unknown>]>) =>
+        haiku(uses.map(([name, input], index) => ({ type: 'tool_use', id: `tu_${index + 1}`, name, input })), 'tool_use');
+
+      it('runs calls that may go together at the same time, and gives the results back in the order they were made', async () => {
+        const { assistant, events, finish } = withSlowFetch();
+        call.hear(line('alice', 'Alice', 'Nimbus, get a, b and c'));
+        fake.enqueue(calls(['fetch', { what: 'a' }], ['fetch', { what: 'b' }], ['fetch', { what: 'c' }]), says('Got all three.'));
+        const reply = assistant.respondInCall(callTurn(call, [ALICE]));
+        await settle();
+        expect(events).toEqual(['start a', 'start b', 'start c']);
+        await finish('c');
+        await finish('a');
+        await finish('b');
+        expect((await reply).text).toBe('Got all three.');
+        expect(events).toEqual(['start a', 'start b', 'start c', 'end c', 'end a', 'end b']);
+        expect(fake.requests[1]!.messages.at(-1)).toEqual({
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id: 'tu_1', content: 'got a' },
+            { type: 'tool_result', tool_use_id: 'tu_2', content: 'got b' },
+            { type: 'tool_result', tool_use_id: 'tu_3', content: 'got c' },
+          ],
+        });
+      });
+
+      it('runs any other call on its own, after the ones before it and before the ones after it', async () => {
+        const { assistant, events, finish } = withSlowFetch();
+        call.hear(line('alice', 'Alice', 'Nimbus, get a, note it, then get b and c'));
+        fake.enqueue(calls(['fetch', { what: 'a' }], ['note', {}], ['fetch', { what: 'b' }], ['fetch', { what: 'c' }]), says('Done.'));
+        const reply = assistant.respondInCall(callTurn(call, [ALICE]));
+        await settle();
+        expect(events).toEqual(['start a']);
+        await finish('a');
+        expect(events).toEqual(['start a', 'end a', 'note', 'start b', 'start c']);
+        await finish('b');
+        await finish('c');
+        await reply;
+      });
+
+      it('keeps what it said before the tools apart from what it said after them', async () => {
+        const { assistant, finish } = withSlowFetch();
+        call.hear(line('alice', 'Alice', 'Nimbus, get a'));
+        fake.enqueue(haiku([{ type: 'text', text: 'Sure, one sec.' }, { type: 'tool_use', id: 'tu_1', name: 'fetch', input: { what: 'a' } }], 'tool_use'), says('Got it.'));
+        const reply = assistant.respondInCall(callTurn(call, [ALICE]));
+        await finish('a');
+        expect((await reply).text).toBe('Sure, one sec.\n\nGot it.');
+      });
+    });
+
+    describe('running out of time', () => {
+      const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+      /** A call turn with a 30 ms limit, whose one tool takes 60 ms (and does `during` first). */
+      const slow = (during: () => void = () => undefined) =>
+        new Assistant({
+          messages: fake, conversations, settings, logger: silentLogger(), clock: fakeClock(), assistantName: 'Nimbus', timeZone: 'UTC',
+          routes: { text: routes.text, voice: { ...routes.voice, timeoutMs: 30 } },
+          tools: new ToolRegistry([
+            new NativeToolProvider('test', [
+              defineTool({
+                name: 'act', description: 'Act.', input: z.object({}),
+                run: async () => {
+                  during();
+                  await sleep(60);
+                  return 'Queued.';
+                },
+              }),
+            ]),
+          ]),
+        });
+
+      it('names the time limit, rather than calling it an abort, and keeps the tools that ran on record', async () => {
+        call.hear(line('alice', 'Alice', 'Nimbus, queue up ten songs'));
+        fake.enqueue(uses('act'), says('All queued.'));
+        const failure = await slow().respondInCall(callTurn(call, [ALICE])).catch((error: unknown) => error);
+
+        expect(failure).toBeInstanceOf(TurnTimeoutError);
+        expect(failure).toMatchObject({ limitMs: 30, toolCalls: 1, message: 'The turn ran past its 0.03 s limit, after 1 tool call.' });
+        // What the SDK reported is kept as the cause.
+        expect((failure as Error).cause).toBeInstanceOf(Anthropic.APIUserAbortError);
+        expect(call.messages().slice(1)).toEqual([
+          { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_1', name: 'act', input: {} }] },
+          { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: 'Queued.' }] },
+        ]);
+      });
+
+      it('still reports a cancelled turn as cancelled, even once the limit has passed too', async () => {
+        const stop = new AbortController();
+        call.hear(line('alice', 'Alice', 'Nimbus, queue up ten songs'));
+        fake.enqueue(uses('act'), says('All queued.'));
+        const failure = await slow(() => setTimeout(() => stop.abort(), 45))
+          .respondInCall(callTurn(call, [ALICE], { signal: stop.signal }))
+          .catch((error: unknown) => error);
+        // The cancel itself (thrown before the next model request), not a time limit.
+        expect(failure).toMatchObject({ name: 'AbortError' });
+        expect(failure).not.toBeInstanceOf(TurnTimeoutError);
+      });
+
+      it('passes API errors through as they are', async () => {
+        const overloaded = new Anthropic.InternalServerError(529, { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }, 'Overloaded', new Headers());
+        call.hear(line('alice', 'Alice', 'Nimbus, hi'));
+        fake.enqueue(overloaded);
+        await expect(makeAssistant().respondInCall(callTurn(call, [ALICE]))).rejects.toBe(overloaded);
+      });
     });
 
     it('takes lines it declined to respond to out of the conversation', async () => {

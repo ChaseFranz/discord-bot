@@ -6,6 +6,8 @@ export interface NativeTool<S extends z.ZodObject = z.ZodObject> {
   name: string;
   description: string;
   input: S;
+  /** See ToolDefinition.parallel. */
+  parallel?: boolean;
   run(input: z.infer<S>, context: ToolContext): Promise<ToolResult | string>;
 }
 
@@ -34,6 +36,7 @@ export class NativeToolProvider implements ToolProvider {
       name: tool.name,
       description: tool.description,
       inputSchema: toInputSchema(tool.input),
+      ...(tool.parallel ? { parallel: true } : {}),
     }));
   }
 

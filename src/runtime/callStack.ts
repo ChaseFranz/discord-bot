@@ -121,7 +121,6 @@ export async function buildCallStack(core: Core, bot: DiscordBot, alarm: Reminde
     bargeIn: config.call.bargeIn,
     bargeInMs: config.call.bargeInMs,
     acknowledge: config.call.acknowledge,
-    silenceMs: config.call.silenceMs,
     wakeSound: config.assistant.wakeSound ? renderWakeChime() : undefined,
   });
   voice.setCallListener(conversation);

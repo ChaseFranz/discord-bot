@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 import { createRequire } from 'node:module';
-import { EndBehaviorType, type VoiceReceiver } from '@discordjs/voice';
+import { AudioReceiveStream, EndBehaviorType, type VoiceReceiver } from '@discordjs/voice';
 import type { PcmFormat, SpeechToText, TranscriptionHooks } from '../../src/speech/ports.js';
 import { DEFAULT_CAPTURE_OPTIONS, captureUtterance, type CaptureContext } from '../../src/voice/SpeechCapture.js';
 import { silentLogger } from '../helpers.js';
@@ -73,9 +73,11 @@ describe('captureUtterance', () => {
     });
 
     expect(utterance).toMatchObject({ userId: 'u-alice', text: 'Nimbus, hello.' });
-    // Started, last heard from, transcript ready: in that order.
+    // Started, last heard from, stopped listening, transcript ready: in that order.
     expect(utterance!.startedAt).toBeLessThan(utterance!.lastAudioAt);
-    expect(utterance!.lastAudioAt).toBeLessThan(utterance!.endedAt);
+    expect(utterance!.lastAudioAt).toBeLessThan(utterance!.inputEndedAt);
+    expect(utterance!.inputEndedAt).toBeLessThan(utterance!.endedAt);
+    expect(utterance!.soundMs).toBe(1_000);
     // A second of audio, reported as it arrived in 100 ms steps (48 kHz mono 16-bit to speech-to-text).
     expect(audioMs).toEqual([100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]);
     expect(heardBySpeechToText).toEqual({ bytes: 96_000, format: { encoding: 'pcm_s16le', sampleRate: 48_000, channels: 1 } });
@@ -105,6 +107,60 @@ describe('captureUtterance', () => {
     cancelled.abort();
     expect(await capture(opusPackets(50), stt('too late'), { signal: cancelled.signal })).toBeNull();
     expect(subscriptions).toHaveLength(1); // the cancelled one never started listening
+  });
+
+  describe('as Discord sends it', () => {
+    /** Discord's Opus frame for "no sound": clients send a few after someone stops talking. */
+    const SILENCE_FRAME = Buffer.from([0xf8, 0xff, 0xfe]);
+
+    /**
+     * A real receive stream that ends `silenceMs` after the last sound, fed `tone` packets of sound
+     * and then the silence frames a client sends after them, one every 20 ms. Resolves when the last
+     * sound was sent.
+     */
+    const fed = (tone: number, silenceMs: number) => {
+      const stream = new AudioReceiveStream({ end: { behavior: EndBehaviorType.AfterSilence, duration: silenceMs } });
+      const packets = [...opusPackets(tone), ...Array.from({ length: 5 }, () => SILENCE_FRAME)];
+      let lastSound = 0;
+      let index = 0;
+      const timer = setInterval(() => {
+        if (index >= packets.length || stream.destroyed || stream.readableEnded) return clearInterval(timer);
+        const packet = packets[index++]!;
+        if (packet !== SILENCE_FRAME) lastSound = Date.now();
+        stream.push(packet);
+      }, 20);
+      stream.once('close', () => clearInterval(timer));
+      const receiver = { subscribe: () => stream } as unknown as VoiceReceiver;
+      return { receiver, lastSound: () => lastSound };
+    };
+
+    it('times the end of their speech by their last sound, not by the silence frames after it', async () => {
+      const { receiver, lastSound } = fed(40, 300);
+      const audioMs: number[] = [];
+      const utterance = await captureUtterance({
+        receiver, userId: 'u-alice', stt: stt('Nimbus, hello.'), options: { ...DEFAULT_CAPTURE_OPTIONS, silenceMs: 300 },
+        clock: Date.now, logger: silentLogger(), onAudio: (ms) => audioMs.push(ms),
+      });
+      expect(utterance).toMatchObject({ text: 'Nimbus, hello.', soundMs: 800 });
+      // Within a timer tick of the last sound, though silence frames kept arriving for 100 ms more.
+      expect(Math.abs(utterance!.lastAudioAt - lastSound())).toBeLessThan(15);
+      // Listening stopped once the silence after the last sound had been waited out.
+      expect(utterance!.inputEndedAt - utterance!.lastAudioAt).toBeGreaterThanOrEqual(290);
+      expect(utterance!.inputEndedAt).toBeLessThanOrEqual(utterance!.endedAt);
+      // Only their sound counts as talking: 800 ms of it, not 900 with the silence frames.
+      expect(audioMs).toEqual([100, 200, 300, 400, 500, 600, 700, 800]);
+    }, 10_000);
+
+    it("doesn't count silence frames toward how long someone has been talking", async () => {
+      // 400 ms of a "yeah", then the silence frames: it never reaches the 500 ms that would pause a reply.
+      const { receiver } = fed(20, 300);
+      const audioMs: number[] = [];
+      await captureUtterance({
+        receiver, userId: 'u-alice', stt: stt('yeah'), options: { ...DEFAULT_CAPTURE_OPTIONS, silenceMs: 300 },
+        clock: Date.now, logger: silentLogger(), onAudio: (ms) => audioMs.push(ms),
+      });
+      expect(audioMs).toEqual([100, 200, 300, 400]);
+    }, 10_000);
   });
 
   describe('while someone is still talking', () => {

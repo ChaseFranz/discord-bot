@@ -1,6 +1,6 @@
-import { HelperApi } from '../../../src/music/relay/HelperApi.js';
+import { HelperApi, NEXT_JOB_POLL_MS } from '../../../src/music/relay/HelperApi.js';
 import { HELPER_IDLE_POLL_MS, HELPER_ONLINE_MS, HELPER_POLL_MS, HelperDesk, LISTENING_EVERY_MS, UNHEARD_MS } from '../../../src/music/relay/HelperDesk.js';
-import { HelperTrackSource, LIVE_NEEDS_FFMPEG, NOTHING_FOUND } from '../../../src/music/relay/HelperTrackSource.js';
+import { HelperTrackSource, LIVE_NEEDS_FFMPEG, LOOKUPS_AT_ONCE, NOTHING_FOUND } from '../../../src/music/relay/HelperTrackSource.js';
 import { MemoryAudioRelayStore, MemoryHelperRegistry, MemoryMusicJobBoard } from '../../../src/music/relay/memory.js';
 import { chunkName, type MusicJob } from '../../../src/music/relay/ports.js';
 import { formatSetupCode, formatToken, hashSecret, newSecret, parseSetupCode, parseToken, secretMatches } from '../../../src/music/relay/tokens.js';
@@ -195,7 +195,8 @@ describe('music helpers', () => {
       const job = await board.post(GUILD, 'ytsearch1:jelly fish jam', clock());
       const taken = await post('/poll', { token: alice });
       expect(taken.body).toEqual({
-        pollMs: HELPER_POLL_MS,
+        // It asks again at once: more songs may be waiting (several asked for together).
+        pollMs: NEXT_JOB_POLL_MS,
         job: {
           id: job.id,
           target: 'ytsearch1:jelly fish jam',
@@ -207,6 +208,8 @@ describe('music helpers', () => {
       expect(await board.get(GUILD, job.id)).toMatchObject({ status: 'claimed', helper: { userId: ALICE, userName: 'Alice' } });
       // Nobody else gets it.
       expect((await post('/poll', { token: sam })).body.job).toBeNull();
+      // With nothing more waiting, it is back to its usual pace.
+      expect((await post('/poll', { token: alice })).body).toEqual({ job: null, pollMs: HELPER_POLL_MS });
     });
 
     it('asks helpers to poll often only while the bot is in a call, or on its way to one', async () => {
@@ -227,7 +230,7 @@ describe('music helpers', () => {
       inCall = true;
       expect((await post('/poll', { token: alice })).body).toEqual({ job: null, pollMs: HELPER_POLL_MS });
       const job = await board.post(GUILD, 'ytsearch1:jelly fish jam', clock());
-      expect((await post('/poll', { token: alice })).body).toMatchObject({ job: { id: job.id }, pollMs: HELPER_POLL_MS });
+      expect((await post('/poll', { token: alice })).body).toMatchObject({ job: { id: job.id }, pollMs: NEXT_JOB_POLL_MS });
 
       // The call is over.
       inCall = false;
@@ -388,6 +391,68 @@ describe('music helpers', () => {
       await post('/poll', { token });
       inMs(500, () => take(token));
       await expect(source.resolve('jelly fish jam')).rejects.toThrow("Alice's music helper took too long to find that.");
+    });
+
+    it('looks up three songs at a time (what one helper takes on), and the next as soon as one is found', async () => {
+      const token = await running();
+      const posted: string[] = [];
+      const postJob = board.post.bind(board);
+      board.post = (guildId, target, at) => {
+        posted.push(target);
+        return postJob(guildId, target, at);
+      };
+      expect(LOOKUPS_AT_ONCE).toBe(3);
+      /** The helper takes the oldest job waiting, and finds it. */
+      const findNext = async () => {
+        const job = await take(token);
+        await post('/report', { token, jobId: job.id, kind: 'found', videoId: 'oWqAf4eex14', title: job.target.replace('ytsearch1:', '') });
+      };
+      inMs(500, async () => {
+        expect(posted).toEqual(['ytsearch1:a', 'ytsearch1:b', 'ytsearch1:c']);
+        await findNext();
+      });
+      for (const at of [1_000, 1_500, 2_000]) later.push({ at: clock() + at, run: findNext });
+
+      const found = await Promise.all(['a', 'b', 'c', 'd'].map((song) => source.resolve(song)));
+      expect(found.map((track) => track?.title)).toEqual(['a', 'b', 'c', 'd']);
+      expect(posted).toEqual(['ytsearch1:a', 'ytsearch1:b', 'ytsearch1:c', 'ytsearch1:d']);
+    });
+
+    it('waits longer for a helper to take a song while it is busy with another of this server\'s', async () => {
+      const token = await running();
+      let first!: { id: string };
+      inMs(500, async () => {
+        first = await take(token);
+      });
+      // The first song is a slow one to find: the second waits its turn well past the usual 12 seconds.
+      inMs(20_000, async () => {
+        await post('/report', { token, jobId: first.id, kind: 'found', videoId: 'oWqAf4eex14', title: 'a' });
+        const second = await take(token);
+        await post('/report', { token, jobId: second.id, kind: 'found', videoId: 'dQw4w9WgXcQ', title: 'b' });
+      });
+      const found = await Promise.all([source.resolve('a'), source.resolve('b')]);
+      expect(found.map((track) => track?.title)).toEqual(['a', 'b']);
+    });
+
+    it('still gives up on a song nobody takes while the helper is busy, once it has waited 25 seconds', async () => {
+      const token = await running();
+      let first!: { id: string };
+      inMs(500, async () => {
+        first = await take(token);
+      });
+      inMs(20_000, () => post('/report', { token, jobId: first.id, kind: 'found', videoId: 'oWqAf4eex14', title: 'a' }));
+      const asked = clock();
+      let gaveUpAfter = 0;
+      const [a, b] = await Promise.allSettled([
+        source.resolve('a'),
+        source.resolve('b').finally(() => {
+          gaveUpAfter = clock() - asked;
+        }),
+      ]);
+      expect(a).toMatchObject({ status: 'fulfilled', value: { title: 'a' } });
+      expect(b).toMatchObject({ status: 'rejected', reason: { message: expect.stringContaining('No music helper picked that up.') } });
+      expect(gaveUpAfter).toBeGreaterThan(25_000);
+      expect(gaveUpAfter).toBeLessThan(26_000);
     });
 
     it('plays the audio as it arrives, in order, to the end', async () => {
