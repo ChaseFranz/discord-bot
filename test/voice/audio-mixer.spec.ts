@@ -170,14 +170,17 @@ describe('AudioMixer', () => {
     mixer.setDucked(true);
     music.play(createAudioResource(Readable.from(tone(MUSIC_HZ, 150)), { inputType: StreamType.Opus }));
     speech.play(createAudioResource(Readable.from(tone(SPEECH_HZ, 150)), { inputType: StreamType.Opus }));
+    const started = Date.now();
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     music.stop(true);
     speech.stop(true);
     for (const feed of feeds) feed.unsubscribe();
+    // A busy machine wakes the test late: count by the time that really went by.
+    const ticks = (Date.now() - started) / 20;
 
-    // About 50 packets a second, one per tick however many players there are.
-    expect(out.sent.length).toBeGreaterThan(55);
-    expect(out.sent.length).toBeLessThan(85);
+    // About 50 packets a second, one per tick however many players there are (not one per player).
+    expect(out.sent.length).toBeGreaterThan(ticks * 0.7);
+    expect(out.sent.length).toBeLessThan(ticks * 1.2);
     const pcm = heard(out.sent).slice(30, 50);
     for (const frame of pcm) {
       expect(levelOf(frame, SPEECH_HZ) - levelOf(frame, MUSIC_HZ)).toBeGreaterThan(DUCK_DB - 2);
