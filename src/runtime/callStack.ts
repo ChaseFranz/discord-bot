@@ -18,10 +18,12 @@ import { TranscribeSpeechToText } from '../speech/aws/TranscribeSpeechToText.js'
 import { systemSchedule } from '../util/schedule.js';
 import { KeywordDetector } from '../voice/keywordDetection.js';
 import { renderWakeChime } from '../voice/earcon.js';
+import { MUSIC_PACE, musicAudioSupport } from '../voice/musicAudio.js';
 import { DEFAULT_CAPTURE_OPTIONS } from '../voice/SpeechCapture.js';
 import { VoiceConversationService } from '../voice/VoiceConversationService.js';
 import { VoiceSessionManager } from '../voice/VoiceSessionManager.js';
 import type { Core } from './core.js';
+import { watchForStalls } from './stallWatch.js';
 
 /** Everything that handles calls: wherever the bot joins voice channels (a PC, or the voice task). */
 export interface CallStack {
@@ -98,6 +100,12 @@ export async function buildCallStack(core: Core, bot: DiscordBot, alarm: Reminde
     const level = config.music.loudness === undefined ? 'played as loud as they come' : `levelled to ${config.music.loudness} LUFS, to sit with Nimbus's voice`;
     const making = config.music.ducking === undefined ? 'paused' : `turned down ${config.music.ducking} dB`;
     logger.info(`Songs are ${level} (MUSIC_LOUDNESS), and sent at each voice channel's own bitrate. They are ${making} while Nimbus listens to a request and answers it (MUSIC_DUCKING).`);
+    // Asked now, not as the first song starts: finding out runs ffmpeg and waits for it.
+    if (musicAudioSupport().paced) {
+      logger.info(`ffmpeg works through each song at a steady ${MUSIC_PACE} times playing speed, so preparing one doesn't take the CPU Nimbus's voice needs.`);
+    } else {
+      logger.warn("This ffmpeg can't hold itself to a steady pace (it has no arealtime filter). Where there is little CPU to spare, a song can make the call's sound stutter: as it starts, and every few seconds while it plays.");
+    }
   }
   if (!config.claude.voice.thinking) logger.info('Claude answers in calls without thinking first (CLAUDE_VOICE_THINKING=false).');
   const music = new MusicService(voice, tracks, logger);
@@ -136,6 +144,8 @@ export async function buildCallStack(core: Core, bot: DiscordBot, alarm: Reminde
     wakeSound: config.assistant.wakeSound ? renderWakeChime() : undefined,
   });
   voice.setCallListener(conversation);
+  // For as long as the process runs (its timer doesn't keep it alive).
+  watchForStalls({ logger, inCall: () => voice.all().length > 0 });
   voice.onSessionEnded((guild) => {
     dj.sessionEnded(guild);
     music.detach(guild);
