@@ -5,9 +5,10 @@ import { NativeToolProvider, defineTool, toInputSchema } from '../../src/assista
 import { ToolRegistry } from '../../src/assistant/tools/ToolRegistry.js';
 import type { ToolContext } from '../../src/assistant/tools/types.js';
 import { createVoiceToolProvider } from '../../src/assistant/tools/voiceTools.js';
+import { DjService, type Dj } from '../../src/music/dj/DjService.js';
 import { MusicService } from '../../src/music/MusicService.js';
-import type { MusicHost, MusicOutput } from '../../src/music/types.js';
-import { silentLogger } from '../helpers.js';
+import { MusicError, type MusicHost, type MusicOutput } from '../../src/music/types.js';
+import { fakeClock, fakeSchedule, settle, silentLogger } from '../helpers.js';
 
 const context = (overrides: Partial<ToolContext> = {}): ToolContext => ({
   guildId: 'g',
@@ -347,6 +348,303 @@ describe('music and voice tools', () => {
         content: "I'm not in a voice channel, so there is no music volume to change.",
         isError: true,
       });
+    });
+  });
+
+  describe('being the DJ', () => {
+    const ON = 'From now on a song that fits is added by itself whenever fewer than 2 are left.';
+    const TELL = "Unless you have just said so, tell them in a few words that you'll keep the music going until they say stop. Don't name the songs: you don't know yet which they'll be.";
+    const OFF_TOO = 'DJ mode is off too, so you add no more songs until someone asks you to DJ again.';
+    let now: number;
+    let inCall: boolean;
+    let joined: string[];
+    let played: string[];
+    /** What the picker suggests each time it is asked, in turn; then "pick 1", "pick 2", ... */
+    let suggestions: string[][];
+    /** Set to make the picker wait before it answers. */
+    let thinking: Promise<void> | undefined;
+    /** Set to make lookups wait: lets one go, found, with its query. */
+    let finding: Map<string, () => void> | undefined;
+    /** Set when no music can be fetched (nobody is running a music helper): why. */
+    let noMusic: string | undefined;
+    let songs: MusicService;
+    let dj: DjService;
+    let music: ReturnType<typeof createMusicToolProvider>;
+
+    beforeEach(() => {
+      now = 1_000_000;
+      inCall = true;
+      joined = [];
+      played = [];
+      suggestions = [];
+      thinking = undefined;
+      finding = undefined;
+      noMusic = undefined;
+      let playing = 'idle' as 'idle' | 'playing';
+      let idle: () => void = () => undefined;
+      const player: MusicOutput = {
+        get state() {
+          return playing;
+        },
+        volume: 100,
+        setVolume: () => undefined,
+        play: (stream) => {
+          played.push(String(stream.read()));
+          playing = 'playing';
+        },
+        stop: () => {
+          const was = playing;
+          playing = 'idle';
+          if (was !== 'idle') idle();
+        },
+        pause: () => false,
+        resume: () => false,
+        onIdle: (listener) => ((idle = listener), () => undefined),
+        onError: () => () => undefined,
+      };
+      songs = new MusicService(
+        {
+          ensureOutput: async (_guildId, channelId) => {
+            if (inCall && channelId !== 'vc') throw new MusicError("I'm already in #general. Join that channel to control the music.");
+            if (!inCall) joined.push(channelId);
+            inCall = true;
+            return player;
+          },
+          currentOutput: () => (inCall ? player : undefined),
+          queueFinished: () => undefined,
+        },
+        {
+          resolve: (query) => {
+            if (noMusic) return Promise.reject(new MusicError(noMusic));
+            const found = { title: query, url: `https://yt/${query}` };
+            return finding ? new Promise((resolve) => finding!.set(query, () => resolve(found))) : Promise.resolve(found);
+          },
+          open: async (track) => Readable.from([track.title]),
+          blocker: async () => noMusic,
+        },
+        silentLogger(),
+        () => now,
+      );
+      let extra = 0;
+      dj = new DjService({
+        music: songs,
+        picker: {
+          pick: async () => {
+            await thinking;
+            return suggestions.shift() ?? [`pick ${++extra}`];
+          },
+        },
+        budget: { isPaused: () => false },
+        logger: silentLogger(),
+        schedule: fakeSchedule(fakeClock()),
+      });
+      music = createMusicToolProvider(songs, { enabled: true, dj });
+    });
+
+    const call = (name: string, input: unknown = {}, overrides: Partial<ToolContext> = {}) =>
+      music.callTool(name, input, context({ requestedAt: now, ...overrides }));
+    const queue = async () => (await call('get_music_queue')).content;
+
+    it('is a tool only where there is a DJ', () => {
+      expect(tools.listTools().map((tool) => tool.name)).not.toContain('dj_mode');
+      expect(music.listTools().map((tool) => tool.name)).toEqual([...tools.listTools().map((tool) => tool.name), 'dj_mode']);
+    });
+
+    it('turned on with nothing playing, starts the music itself and keeps a song in hand', async () => {
+      suggestions = [['first'], ['second']];
+      expect(await call('dj_mode', { on: true })).toEqual({
+        content: `DJ mode is on. ${ON} Nothing is playing, so the first one is being found now and starts in a few seconds. ${TELL}`,
+      });
+      await settle(12);
+      expect(played).toEqual(['first']);
+      expect(await queue()).toBe('Now playing: "first" (id 1, your pick as DJ)\nUp next:\n1. "second" (id 2, your pick as DJ)\nMusic volume: 100%.');
+      expect(dj.status('g')).toEqual({ on: true, direction: undefined });
+    });
+
+    it('turned on while music plays, takes what they asked for as its direction and adds a song to follow', async () => {
+      await call('play_music', { query: 'jazz' });
+      expect(await call('dj_mode', { on: true, direction: '90s punk rock' }, { userDisplayName: 'Bob' })).toEqual({
+        content: `DJ mode is on (direction: 90s punk rock). ${ON} What people ask for still plays before your picks. ${TELL}`,
+      });
+      await settle(12);
+      expect(await queue()).toBe('Now playing: "jazz" (id 1, Alice)\nUp next:\n1. "pick 1" (id 2, your pick as DJ)\nMusic volume: 100%.');
+      expect(played).toEqual(['jazz']);
+      expect(dj.status('g')).toEqual({ on: true, direction: '90s punk rock' });
+    });
+
+    it('plays what people ask for before its pick, and gives its pick up to someone asking for that song', async () => {
+      await call('play_music', { query: 'jazz' });
+      await call('dj_mode', { on: true });
+      await settle(12);
+      now += 5_000;
+      expect(await call('play_music', { query: 'blues' }, { userDisplayName: 'Bob' })).toEqual({ content: 'Added "blues" to the queue at position 1.' });
+      expect(await queue()).toContain('Up next:\n1. "blues" (id 3, Bob)\n2. "pick 1" (id 2, your pick as DJ)\n');
+
+      // The very song it had picked: it is theirs now, and nothing is queued twice.
+      now += 5_000;
+      expect(await call('play_music', { query: 'pick 1' }, { userDisplayName: 'Cara' })).toEqual({ content: 'Added "pick 1" to the queue at position 2.' });
+      await settle(12);
+      expect(await queue()).toContain('Up next:\n1. "blues" (id 3, Bob)\n2. "pick 1" (id 4, Cara)\nMusic volume');
+    });
+
+    it('says so when the song they asked for came on as its own pick while they were asking', async () => {
+      suggestions = [['funk']];
+      await call('dj_mode', { on: true });
+      await settle(12);
+      expect(played).toEqual(['funk']);
+      // They began to ask two seconds before it started.
+      expect(await call('play_music', { query: 'funk' }, { requestedAt: now - 2_000 })).toEqual({
+        content: '"funk" is already playing: it was your own pick as DJ, and it started as they asked for it.',
+      });
+      expect(played).toEqual(['funk']);
+    });
+
+    it('is steered by a new direction: its waiting pick is chosen again, and asking again for the same changes nothing', async () => {
+      await call('play_music', { query: 'jazz' });
+      suggestions = [['punk pick'], ['calm pick']];
+      await call('dj_mode', { on: true, direction: 'punk' });
+      await settle(12);
+      expect(await queue()).toContain('1. "punk pick" (id 2, your pick as DJ)');
+
+      expect(await call('dj_mode', { on: true, direction: 'something calmer' })).toEqual({
+        content:
+          'DJ mode stays on, and its direction is now: something calmer. Your pick that was waiting was taken out and is being chosen again. ' +
+          'The song playing and the songs people asked for stay.',
+      });
+      await settle(12);
+      expect(await queue()).toBe('Now playing: "jazz" (id 1, Alice)\nUp next:\n1. "calm pick" (id 3, your pick as DJ)\nMusic volume: 100%.');
+
+      expect(await call('dj_mode', { on: true, direction: 'something calmer' })).toEqual({ content: 'DJ mode was already on (direction: something calmer). Nothing changed.' });
+      expect(await call('dj_mode', { on: true })).toEqual({ content: 'DJ mode was already on (direction: something calmer). Nothing changed.' });
+      await settle(12);
+      expect(await queue()).toContain('1. "calm pick" (id 3, your pick as DJ)');
+    });
+
+    it('steered with none of its picks waiting, says only that the direction changed', async () => {
+      await call('play_music', { query: 'jazz' });
+      await call('play_music', { query: 'blues' });
+      await call('dj_mode', { on: true });
+      await settle(12);
+      expect(await call('dj_mode', { on: true, direction: 'heavier' })).toEqual({
+        content: 'DJ mode stays on, and its direction is now: heavier. The song playing and the songs people asked for stay.',
+      });
+    });
+
+    it('says how many picks are chosen again when several were waiting', async () => {
+      const several: Dj = {
+        status: () => ({ on: true, direction: 'punk' }),
+        turnOn: () => ({ was: { on: true, direction: 'punk' }, now: { on: true, direction: 'jazz' }, dropped: 2 }),
+        turnOff: () => true,
+      };
+      const steered = await createMusicToolProvider(songs, { enabled: true, dj: several }).callTool('dj_mode', { on: true, direction: 'jazz' }, context());
+      expect(steered.content).toContain('Your 2 picks that were waiting were taken out and are being chosen again.');
+    });
+
+    it('turned off, takes its waiting pick out and leaves what people asked for', async () => {
+      await call('play_music', { query: 'jazz' });
+      await call('dj_mode', { on: true, direction: 'punk' });
+      await settle(12);
+      // Anyone can, in a voice channel or not.
+      expect(await call('dj_mode', { on: false }, { voiceChannelId: undefined })).toEqual({
+        content: 'DJ mode is off: you add no more songs yourself. Your picks that were waiting were taken out; the songs people asked for still play.',
+      });
+      await settle(12);
+      expect(await queue()).toBe('Now playing: "jazz" (id 1, Alice)\nNothing else queued.\nMusic volume: 100%.');
+      expect(dj.status('g')).toEqual({ on: false, direction: undefined });
+      expect(await call('dj_mode', { on: false })).toEqual({ content: 'DJ mode was already off.' });
+    });
+
+    it('is turned on for someone in the call: it joins their channel if it is in none, and says so if it is in another', async () => {
+      expect(await call('dj_mode', { on: true }, { voiceChannelId: undefined })).toEqual({
+        content: "The person you're talking to isn't in a voice channel, so there's no music to control for them.",
+        isError: true,
+      });
+      expect(await call('dj_mode', { on: true }, { voiceChannelId: 'elsewhere' })).toEqual({
+        content: "I'm already in #general. Join that channel to control the music.",
+        isError: true,
+      });
+      expect(dj.status('g').on).toBe(false);
+      expect(await call('dj_mode', { on: 'yes' })).toMatchObject({ isError: true });
+
+      inCall = false;
+      expect((await call('dj_mode', { on: true })).content).toContain('DJ mode is on.');
+      expect(joined).toEqual(['vc']);
+      await settle(12);
+      expect(played).toEqual(['pick 1']);
+    });
+
+    it('says why when no music can be fetched right now, and stays off; once on, it can still be steered and turned off', async () => {
+      inCall = false;
+      noMusic = "Music needs a helper right now, and nobody's is running.";
+      expect(await call('dj_mode', { on: true, direction: 'punk' })).toEqual({ content: noMusic, isError: true });
+      expect(dj.status('g').on).toBe(false);
+      // It joined no call for music it can't play.
+      expect(joined).toEqual([]);
+
+      noMusic = undefined;
+      await call('dj_mode', { on: true, direction: 'punk' });
+      await settle(12);
+      expect(played).toEqual(['pick 1']);
+
+      // The helper goes away mid-call: what it is told still counts, and the note says why no song comes.
+      noMusic = "Music needs a helper right now, and nobody's is running.";
+      expect((await call('dj_mode', { on: true, direction: 'calm' })).content).toContain('DJ mode stays on, and its direction is now: calm.');
+      await settle(12);
+      expect(songs.describe('g')).toBe(
+        'playing "pick 1" (id 1, your pick as DJ); nothing queued after it; DJ mode is on (direction: calm): you add a song yourself whenever fewer than 2 are left. ' +
+          "Right now no song can be added, which is tried again by itself: Music needs a helper right now, and nobody's is running.",
+      );
+      expect(await call('dj_mode', { on: false })).toMatchObject({ content: expect.stringContaining('DJ mode is off') });
+      expect(songs.describe('g')).toBe('playing "pick 1" (id 1, your pick as DJ); nothing queued after it');
+    });
+
+    it('is turned off by stop_music, which says so', async () => {
+      expect(await call('stop_music')).toEqual({ content: 'There is no song playing.', isError: true });
+
+      await call('play_music', { query: 'jazz' });
+      await call('dj_mode', { on: true });
+      await settle(12);
+      expect(await call('stop_music')).toEqual({ content: `Stopped the music and cleared 2 tracks. ${OFF_TOO}` });
+      await settle(12);
+      expect(dj.status('g').on).toBe(false);
+      expect(await queue()).toBe('Nothing is playing and the queue is empty. Music volume: 100%.');
+      expect(played).toEqual(['jazz']);
+    });
+
+    it('is turned off by stop_music before its first song has started: that song is not played', async () => {
+      // Stopped while it is still choosing.
+      let chosen: () => void = () => undefined;
+      thinking = new Promise((resolve) => (chosen = resolve));
+      await call('dj_mode', { on: true });
+      await settle(12);
+      expect(await call('stop_music')).toEqual({ content: `Nothing was playing. ${OFF_TOO}` });
+      chosen();
+      thinking = undefined;
+      await settle(12);
+      expect(dj.status('g').on).toBe(false);
+      expect(played).toEqual([]);
+
+      // Stopped while the song it chose is being looked up.
+      finding = new Map();
+      await call('dj_mode', { on: true });
+      await settle(12);
+      // One song is being looked up: the one it chose.
+      expect(finding.size).toBe(1);
+      now += 2_000;
+      expect(await call('stop_music')).toEqual({ content: `Nothing was playing. ${OFF_TOO}` });
+      for (const found of finding.values()) found();
+      await settle(12);
+      expect(dj.status('g').on).toBe(false);
+      expect(played).toEqual([]);
+      expect(await queue()).toBe('Nothing is playing and the queue is empty. Music volume: 100%.');
+    });
+
+    it('answers "turned off" like the other music tools while music is off, and turns nothing on', async () => {
+      const off = createMusicToolProvider(songs, { enabled: false, dj });
+      expect(await off.callTool('dj_mode', { on: true }, context())).toEqual({ content: expect.stringContaining('Music is turned off for now.'), isError: true });
+      await settle(12);
+      expect(dj.status('g').on).toBe(false);
+      expect(played).toEqual([]);
     });
   });
 

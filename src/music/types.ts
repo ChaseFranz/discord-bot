@@ -12,6 +12,8 @@ export interface Track {
   durationSeconds?: number;
   /** Display name of whoever queued it. */
   requestedBy?: string;
+  /** One of the DJ's own picks (see DjService), which nobody asked for by name. */
+  dj?: boolean;
   /** Something the source that resolved it can use to open it (meaningless to anything else). */
   handle?: string;
 }
@@ -28,6 +30,11 @@ export interface TrackSource {
    * going on between `resolve` and `open`.
    */
   discard?(track: Track): Promise<void>;
+  /**
+   * Why nothing can be fetched right now (nobody is running a music helper, say), in words for the
+   * people in the server; undefined when it can. Optional: most sources can always try.
+   */
+  blocker?(): Promise<string | undefined>;
 }
 
 export type PlaybackState = 'idle' | 'buffering' | 'playing' | 'paused';

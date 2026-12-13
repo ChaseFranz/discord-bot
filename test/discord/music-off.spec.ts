@@ -30,7 +30,7 @@ describe('music turned off (MUSIC_ENABLED=false)', () => {
   const allMusic = Object.values(musicCommands) as BotCommand[];
 
   it('covers every music command', () => {
-    expect(allMusic.map((command) => command.data.name).sort()).toEqual(['pause', 'play', 'queue', 'resume', 'skip', 'stop', 'volume']);
+    expect(allMusic.map((command) => command.data.name).sort()).toEqual(['dj', 'pause', 'play', 'queue', 'resume', 'skip', 'stop', 'volume']);
     expect(allMusic.every((command) => command.feature === 'music')).toBe(true);
   });
 

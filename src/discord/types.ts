@@ -2,6 +2,7 @@ import type { RESTPostAPIChatInputApplicationCommandsJSONBody } from 'discord.js
 import type { Assistant } from '../assistant/Assistant.js';
 import type { AppConfig } from '../config/config.js';
 import type { Logger } from '../logging/logger.js';
+import type { Dj } from '../music/dj/DjService.js';
 import type { MusicService } from '../music/MusicService.js';
 import type { HelperDesk } from '../music/relay/HelperDesk.js';
 import { MUSIC_TURNED_OFF } from '../music/types.js';
@@ -29,6 +30,8 @@ export interface AppServices {
    */
   voice?: VoiceSessionManager;
   music?: MusicService;
+  /** DJ mode, where calls are handled (with `music`). */
+  dj?: Dj;
   /** Music helpers, where music is fetched by them (the bot on AWS). Absent where the bot fetches music itself. */
   musicHelpers?: HelperDesk;
   /** All registered slash commands (for /help). */

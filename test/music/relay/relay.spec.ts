@@ -352,6 +352,9 @@ describe('music helpers', () => {
     it('says how to get one when nobody is running a helper', async () => {
       await expect(source.resolve('jelly fish jam')).rejects.toThrow(MusicError);
       await expect(source.resolve('jelly fish jam')).rejects.toThrow(/nobody's is running.*\/musichelper.*github\.com/);
+      // And says the same to whatever asks first whether music can be fetched at all (DJ mode).
+      expect(await source.blocker()).toBe(await desk.blocker());
+      expect(await source.blocker()).toMatch(/nobody's is running/);
       expect(await source.resolve('   ')).toBeNull();
     });
 

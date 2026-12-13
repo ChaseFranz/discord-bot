@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DJ_LOW_WATER, type Dj } from '../../music/dj/DjService.js';
 import { PLAY_WHEN, labelled, type MusicService, type PlayResult, type PlayWhen, type SkipResult } from '../../music/MusicService.js';
 import { MUSIC_TURNED_OFF, MusicError } from '../../music/types.js';
 import { DEFAULT_VOLUME, MAX_VOLUME, MIN_VOLUME } from '../../music/volume.js';
@@ -29,9 +30,11 @@ function guard<I>(run: (input: I, context: ToolContext) => Promise<string> | str
 
 /**
  * Music controls for the assistant. With music turned off the tools stay, so Nimbus still knows
- * what was asked, but each one answers that music is off and Nimbus says so.
+ * what was asked, but each one answers that music is off and Nimbus says so. With a `dj`, it can
+ * also be asked to keep the music going itself (dj_mode).
  */
-export function createMusicToolProvider(music: MusicService, options: { enabled: boolean } = { enabled: true }): NativeToolProvider {
+export function createMusicToolProvider(music: MusicService, options: { enabled: boolean; dj?: Dj } = { enabled: true }): NativeToolProvider {
+  const { dj } = options;
   const tools: NativeTool[] = [
     defineTool({
       name: 'play_music',
@@ -98,9 +101,19 @@ export function createMusicToolProvider(music: MusicService, options: { enabled:
         'the queue but keep the song that is playing, use clear_queue.',
       input: z.object({}),
       run: guard((_input, context) => {
-        const cleared = music.stop(context.guildId, { requestedAt: context.requestedAt, by: context.userDisplayName });
-        if (cleared === 0) return "Stopped: the songs that were still being looked up won't be played.";
-        return `Stopped the music and cleared ${cleared} track${cleared === 1 ? '' : 's'}.`;
+        // Stopping the music ends DJ mode too: "stop" means no more music, not one more pick.
+        const djWasOn = dj?.status(context.guildId).on === true;
+        const djOff = djWasOn ? ' DJ mode is off too, so you add no more songs until someone asks you to DJ again.' : '';
+        let cleared: number;
+        try {
+          cleared = music.stop(context.guildId, { requestedAt: context.requestedAt, by: context.userDisplayName });
+        } catch (error) {
+          // Nothing was playing, but the DJ was about to add something.
+          if (!(error instanceof MusicError) || !dj?.turnOff(context.guildId)) throw error;
+          return `Nothing was playing.${djOff}`;
+        }
+        if (cleared === 0) return `Stopped: the songs that were still being looked up won't be played.${djOff}`;
+        return `Stopped the music and cleared ${cleared} track${cleared === 1 ? '' : 's'}.${djOff}`;
       }),
     }),
     defineTool({
@@ -183,12 +196,81 @@ export function createMusicToolProvider(music: MusicService, options: { enabled:
       run: guard(({ percent }, context) => volumeText(music.setVolume(context.guildId, percent), percent)),
     }),
   ];
+  if (dj) {
+    tools.push(
+      defineTool({
+        name: 'dj_mode',
+        description:
+          'Turn DJ mode on or off for the call, or steer it. With DJ mode on, you keep the music going yourself: ' +
+          `whenever fewer than ${DJ_LOW_WATER} songs are left, one more that fits is added by itself (your pick), so the music ` +
+          "doesn't run out. Songs people ask for always play before your picks, and you still play what they ask for " +
+          'with play_music as usual. Turn it on when someone asks you to DJ, to take over the music, or to keep it ' +
+          'going ("you\'re the DJ", "keep the music going", "don\'t let the music run out"). Turn it on as well when ' +
+          'they ask for music and leave the choosing to you, naming no song and no artist ("play some music", "put ' +
+          'on something upbeat", "some 80s music", "the big hits from 2010", "surprise me"): what they asked for is ' +
+          'the direction, and you don\'t call play_music for it. A request that names a song or an artist, or asks ' +
+          'for a number of songs, is not that, and neither is a request for one song of some kind: "two more like ' +
+          'this", "an 80s song" and "play a chill song" are all for play_music, with a song you choose yourself ' +
+          'where they named none. `direction` says what the music should be like, in a few words from what they ' +
+          'said ("80s music", "calmer, it\'s late"): give it when you turn DJ mode on if they said, and again (with ' +
+          '`on` true) whenever they steer it ("something heavier", "more like this one"): your picks that are ' +
+          'waiting are then chosen again. When they only want the song that is playing gone, skip it ' +
+          '(skip_track): your next pick follows by itself. Turn it off when they say to stop DJing or to stop ' +
+          'adding songs. stop_music turns it off too.',
+        input: z.object({
+          on: z.boolean().describe('true to turn DJ mode on, or to change its direction while it is on. false to turn it off.'),
+          direction: z
+            .string()
+            .max(200)
+            .optional()
+            .describe('What the music should be like, in a few words. Leave it out when they didn\'t say, or when turning DJ mode off.'),
+        }),
+        run: async ({ on, direction }, context) => {
+          if (!on) {
+            if (!dj.turnOff(context.guildId)) return { content: 'DJ mode was already off.' };
+            return { content: 'DJ mode is off: you add no more songs yourself. Your picks that were waiting were taken out; the songs people asked for still play.' };
+          }
+          if (!context.voiceChannelId) return NOT_IN_VOICE;
+          if (!dj.status(context.guildId).on) {
+            // Like play_music, it says so when no music can be had right now, rather than promise songs that won't come.
+            const blocker = await music.blocker();
+            if (blocker) return { content: blocker, isError: true };
+          }
+          try {
+            // Like play_music: it joins their channel for this if it isn't in a call.
+            await music.join(context.guildId, context.voiceChannelId);
+          } catch (error) {
+            if (error instanceof MusicError) return { content: error.message, isError: true };
+            throw error;
+          }
+          const silent = music.status(context.guildId).current === undefined;
+          const { was, now, dropped } = dj.turnOn(context.guildId, { direction, by: context.userDisplayName });
+          const towards = now.direction ? ` (direction: ${now.direction})` : '';
+          if (!was.on) {
+            return {
+              content:
+                `DJ mode is on${towards}. From now on a song that fits is added by itself whenever fewer than ${DJ_LOW_WATER} are left. ` +
+                (silent ? 'Nothing is playing, so the first one is being found now and starts in a few seconds. ' : 'What people ask for still plays before your picks. ') +
+                "Unless you have just said so, tell them in a few words that you'll keep the music going until they say stop. Don't name the songs: you don't know yet which they'll be.",
+            };
+          }
+          if (now.direction !== was.direction) {
+            const again = dropped === 0 ? '' : ` Your ${dropped === 1 ? 'pick that was waiting was' : `${dropped} picks that were waiting were`} taken out and ${dropped === 1 ? 'is' : 'are'} being chosen again.`;
+            return { content: `DJ mode stays on, and its direction is now: ${now.direction}.${again} The song playing and the songs people asked for stay.` };
+          }
+          return { content: `DJ mode was already on${towards}. Nothing changed.` };
+        },
+      }),
+    );
+  }
   return new NativeToolProvider('music', options.enabled ? tools : tools.map((tool) => ({ ...tool, run: async () => TURNED_OFF })));
 }
 
 /** What play_music tells the model. */
 function playedText({ track, position, alreadyQueued, moved, replaced }: PlayResult, when: PlayWhen): string {
   if (alreadyQueued) {
+    // Their song came up as the DJ's own pick while they were asking for it.
+    if (track.dj) return `"${track.title}" is already playing: it was your own pick as DJ, and it started as they asked for it.`;
     const who = track.requestedBy ?? 'someone else';
     return position === 0
       ? `"${track.title}" is already playing: ${who} asked for it at the same time, so it wasn't added twice.`
