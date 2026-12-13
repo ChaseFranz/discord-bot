@@ -167,7 +167,9 @@ describe('the music helper script', () => {
   it('starts again from the saved code, and fetches several songs at once', async () => {
     const code = await desk.issue(ALICE, 'Alice');
     const first = start(code);
-    await until('the code to be saved', () => existsSync(join(home, 'config.json')));
+    // Not just until the file is there: it exists a moment before the code is in it, and a helper
+    // stopped in that moment leaves a file the next start can't read.
+    await until('the code to be saved', () => output.includes(`Saved your code in ${join(home, 'config.json')}`));
     first.kill();
     await exitOf(first);
 
