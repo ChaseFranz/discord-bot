@@ -51,7 +51,14 @@ export function createMusicToolProvider(music: MusicService, options: { enabled:
       // Finding the song takes a few seconds: in a call, something is said first (see VoiceConversationService).
       slow: true,
       input: z.object({
-        query: z.string().min(1).describe('A YouTube URL, or search terms such as "artist - song title".'),
+        // Title first: asked for the artist first, the model sometimes wrote a wrong band ahead of a well-known song.
+        query: z
+          .string()
+          .min(1)
+          .describe(
+            'A YouTube URL, or what to search YouTube for. For a song, that is its title and then who it is by ' +
+              '("song title by artist"); when you aren\'t sure who it is by, the title alone.',
+          ),
         when: z.enum(PLAY_WHEN).optional().describe('Where it goes: "last" (the default), "next" or "now".'),
       }),
       run: async ({ query, when }, context) => {

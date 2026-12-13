@@ -96,6 +96,13 @@ describe('music and voice tools', () => {
     expect(notInVoice.isError).toBe(true);
   });
 
+  it('asks for a song by its title first and then its artist, so a guessed band does not lead the search', () => {
+    const play = tools.listTools().find((tool) => tool.name === 'play_music');
+    const query = (play?.inputSchema.properties?.query ?? {}) as { description?: string };
+    expect(query.description).toContain('"song title by artist"');
+    expect(query.description).not.toMatch(/artist - song/i);
+  });
+
   it('answers every music tool with "turned off" while music is off, without touching the player', async () => {
     let played = false;
     const idle = new MusicService(
