@@ -69,10 +69,15 @@ export class HelperTrackSource implements TrackSource {
       });
   }
 
+  /** Nothing can be fetched while nobody is running a helper. */
+  blocker(): Promise<string | undefined> {
+    return this.deps.desk.blocker();
+  }
+
   async resolve(query: string): Promise<Track | null> {
     const trimmed = query.trim();
     if (trimmed.length === 0) return null;
-    const blocker = await this.deps.desk.blocker();
+    const blocker = await this.blocker();
     if (blocker) throw new MusicError(blocker);
 
     await this.startLookup();

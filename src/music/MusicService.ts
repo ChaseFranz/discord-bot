@@ -36,6 +36,21 @@ export interface PlayResult {
   replaced?: Track;
 }
 
+/**
+ * Told what happens to the music, as it happens: how a DJ knows when to add a song (see DjService).
+ * A listener must not throw; one that does is logged and the others are still told.
+ */
+export interface MusicObserver {
+  /** A song has started playing. */
+  started?(guildId: string, track: Track): void;
+  /** A song was cut short (skipped, removed as it played, or replaced by one asked for "now") after playing this long. */
+  skipped?(guildId: string, track: Track, playedMs: number): void;
+  /** There are more or fewer songs than there were: one was added, taken out, or finished. */
+  changed?(guildId: string): void;
+  /** Someone stopped the music (the queue did not just run out). */
+  stopped?(guildId: string): void;
+}
+
 export interface RemoveResult {
   track: Track;
   /** It was the one playing (its turn had come since they asked), so it was skipped. */
@@ -77,9 +92,9 @@ interface GuildQueue {
 /** How many of the songs still to come the situation note lists. */
 const DESCRIBED_SONGS = 12;
 
-/** A song as the assistant is told of it: its title, its id, and who asked for it. */
+/** A song as the assistant is told of it: its title, its id, and who asked for it (or that it is the DJ's, which is its own, pick). */
 export function labelled(track: Track): string {
-  const details = [track.id === undefined ? undefined : `id ${track.id}`, track.requestedBy].filter((detail) => detail !== undefined);
+  const details = [track.id === undefined ? undefined : `id ${track.id}`, track.dj ? 'your pick as DJ' : track.requestedBy].filter((detail) => detail !== undefined);
   return `"${track.title}"${details.length > 0 ? ` (${details.join(', ')})` : ''}`;
 }
 
@@ -92,6 +107,11 @@ export class MusicService {
   private readonly clearedAt = new Map<string, number>();
   /** Per guild: the id given to the song queued last (see Track.id). */
   private readonly lastId = new Map<string, number>();
+  private readonly observers = new Set<MusicObserver>();
+  /** Guilds where something adds songs by itself (DJ mode): there, running out of songs isn't the end of the music. */
+  private readonly keptGoing = new Set<string>();
+  /** More to say in the situation note (see describe). */
+  private readonly notes: Array<(guildId: string) => string | undefined> = [];
 
   constructor(
     private readonly host: MusicHost,
@@ -113,29 +133,77 @@ export class MusicService {
    * the queue is moved up rather than queued twice.
    */
   async play(guildId: string, voiceChannelId: string, query: string, request: MusicRequest & { when?: PlayWhen } = {}): Promise<PlayResult> {
+    // Without `unless`, a song that is found is always queued (or the reason it wasn't is thrown).
+    return (await this.enqueue(guildId, voiceChannelId, query, request))!;
+  }
+
+  /**
+   * Queues one of the DJ's own picks, in the call the bot is in (it never joins one for this): at
+   * the end of the queue, and so after everything people asked for. `unless` is asked once the
+   * song has been found: true means it isn't wanted after all (it has been played already, or the
+   * DJ was told something else meanwhile), and then nothing is queued and nothing is returned.
+   */
+  async addPick(guildId: string, query: string, unless: (found: Track) => boolean = () => false): Promise<PlayResult | undefined> {
+    return this.enqueue(guildId, undefined, query, { dj: true, unless });
+  }
+
+  /** Whether the bot is in a call in this guild, where music could play. */
+  inCall(guildId: string): boolean {
+    return this.host.currentOutput(guildId) !== undefined;
+  }
+
+  /** Joins `voiceChannelId` for music if the bot isn't in a call. It says so (a MusicError) if it is in another channel. */
+  async join(guildId: string, voiceChannelId: string): Promise<void> {
+    await this.host.ensureOutput(guildId, voiceChannelId);
+  }
+
+  /**
+   * Why no song can be fetched right now, in words for people; undefined when one can. Asking for a
+   * song says the same (see play): this is for whatever promises songs without asking for one yet.
+   */
+  async blocker(): Promise<string | undefined> {
+    return this.source.blocker?.();
+  }
+
+  private async enqueue(
+    guildId: string,
+    voiceChannelId: string | undefined,
+    query: string,
+    request: MusicRequest & { when?: PlayWhen; dj?: boolean; unless?: (found: Track) => boolean },
+  ): Promise<PlayResult | undefined> {
     const askedAt = request.requestedAt ?? this.clock();
     // Its place in line is taken now, before the lookup: it is queued once every song asked for before it has been.
     const before = this.adding.get(guildId) ?? Promise.resolve();
-    let added!: () => void;
-    const line = Promise.all([before, new Promise<void>((resolve) => (added = resolve))]).then(() => undefined);
-    this.adding.set(guildId, line);
+    let added: () => void = () => undefined;
+    let line: Promise<void> | undefined;
+    // A pick of the DJ's waits its turn like that too, but it takes no place in the line: what people
+    // ask for while it is being found doesn't wait for it.
+    if (!request.dj) {
+      line = Promise.all([before, new Promise<void>((resolve) => (added = resolve))]).then(() => undefined);
+      this.adding.set(guildId, line);
+    }
     let queued: { result: PlayResult; queue: GuildQueue; start: boolean };
     try {
       const resolved = await this.source.resolve(query);
       await before;
       if (!resolved) throw new MusicError(`No results found for "${query}".`);
-      const track: Track = { ...resolved, requestedBy: request.by };
+      const track: Track = { ...resolved, requestedBy: request.by, ...(request.dj ? { dj: true } : {}) };
       if (askedAt < (this.clearedAt.get(guildId) ?? -Infinity)) {
         // Found too late: the queue was cleared, or the music stopped, after it was asked for.
         this.discard(track);
         throw new MusicError(`"${track.title}" wasn't added: the queue was cleared after it was asked for.`);
       }
+      if (request.unless?.(track)) {
+        this.discard(track);
+        return undefined;
+      }
       queued = await this.add(guildId, voiceChannelId, track, askedAt, request.when ?? 'last');
     } finally {
       added();
-      if (this.adding.get(guildId) === line) this.adding.delete(guildId);
+      if (line && this.adding.get(guildId) === line) this.adding.delete(guildId);
     }
     const { result, queue, start } = queued;
+    this.tell((observer) => observer.changed?.(guildId));
     // Unless the queue is still busy opening a track that was skipped: it carries on with this one.
     if (start && !queue.starting) await this.startCurrent(guildId, queue);
     return result;
@@ -147,14 +215,17 @@ export class MusicService {
    */
   private async add(
     guildId: string,
-    voiceChannelId: string,
+    voiceChannelId: string | undefined,
     track: Track,
     askedAt: number,
     when: PlayWhen,
   ): Promise<{ result: PlayResult; queue: GuildQueue; start: boolean }> {
     let output: MusicOutput;
     try {
-      output = await this.host.ensureOutput(guildId, voiceChannelId);
+      // Without a channel to join (the DJ's own picks), only the call the bot is already in will do.
+      const current = voiceChannelId === undefined ? this.host.currentOutput(guildId) : await this.host.ensureOutput(guildId, voiceChannelId);
+      if (!current) throw new MusicError("I'm not in a voice channel.");
+      output = current;
     } catch (error) {
       // It never made it into a queue.
       this.discard(track);
@@ -175,21 +246,30 @@ export class MusicService {
     const takesOver =
       when === 'now' && current !== undefined && position === 1 && placedNext.get(current) !== askedAt && queue.skipping !== current;
     // Asked for twice at the same time (two people, or one reply calling twice): queued once. Unless
-    // this request wants it sooner than where the other one put it: then it moves up (below).
+    // this request wants it sooner than where the other one put it: then it moves up (below). A pick
+    // of the DJ's that is still waiting doesn't count as asked for: the person's request takes it over.
     const same = tracks.findIndex(
-      (queued) => queued.url === track.url && ((addedAt.get(queued) ?? -Infinity) > askedAt || placedNext.get(queued) === askedAt),
+      (queued, index) =>
+        queued.url === track.url &&
+        ((addedAt.get(queued) ?? -Infinity) > askedAt || placedNext.get(queued) === askedAt) &&
+        !(index >= 1 && queued.dj === true && !track.dj),
     );
     if (same >= 0 && (when === 'last' || same <= (takesOver ? 0 : position))) {
       this.discard(track);
       return { result: { track: tracks[same]!, position: Math.max(0, same - this.leaving(queue)), alreadyQueued: true }, queue, start: false };
     }
     if (when === 'last' || current === undefined) {
-      tracks.push(this.numbered(guildId, track));
+      // What a person asks for goes ahead of every pick of the DJ's that hasn't started: its picks
+      // are only there for when nobody is asking. A pick of this very song gives way to the request.
+      const pick = track.dj ? -1 : tracks.findIndex((queued, index) => index >= 1 && queued.dj === true && queued.url === track.url);
+      if (pick >= 0) this.discard(tracks.splice(pick, 1)[0]!);
+      const firstPick = track.dj ? -1 : tracks.findIndex((queued, index) => index >= 1 && queued.dj === true);
+      const at = firstPick < 0 ? tracks.length : firstPick;
+      tracks.splice(at, 0, this.numbered(guildId, track));
       addedAt.set(track, this.clock());
       if (when !== 'last') placedNext.set(track, askedAt);
-      const last = tracks.length - 1;
-      if (last === 0) queue.currentSince = this.clock();
-      return { result: { track, position: last, alreadyQueued: false }, queue, start: last === 0 };
+      if (at === 0) queue.currentSince = this.clock();
+      return { result: { track, position: at, alreadyQueued: false }, queue, start: at === 0 };
     }
 
     // Waiting in the queue already: it moves up, rather than playing twice.
@@ -197,6 +277,12 @@ export class MusicService {
     let placed = track;
     if (waiting >= 0) {
       placed = tracks.splice(waiting, 1)[0]!;
+      // A pick of the DJ's that someone now asks for is theirs from here on.
+      if (placed.dj && !track.dj) {
+        delete placed.dj;
+        if (track.requestedBy === undefined) delete placed.requestedBy;
+        else placed.requestedBy = track.requestedBy;
+      }
       this.discard(track);
     } else {
       this.numbered(guildId, track);
@@ -205,7 +291,7 @@ export class MusicService {
     tracks.splice(position, 0, placed);
     placedNext.set(placed, askedAt);
     // The song playing gives way; the queue then moves on to this one by itself (see leave).
-    if (takesOver) this.leave(queue, current, track.requestedBy);
+    if (takesOver) this.leave(guildId, queue, current, track.requestedBy);
     return {
       result: {
         track: placed,
@@ -248,13 +334,16 @@ export class MusicService {
 
     const following = queue.tracks.splice(1, Math.max(0, Math.floor(request.songs ?? 1) - 1));
     for (const track of following) this.discard(track);
-    this.leave(queue, current, request.by);
+    this.leave(guildId, queue, current, request.by);
+    this.tell((observer) => observer.changed?.(guildId));
     return { skipped: [current, ...following] };
   }
 
   /** Has the song playing (or being opened) give way to the next in the queue. */
-  private leave(queue: GuildQueue, current: Track, by: string | undefined): void {
+  private leave(guildId: string, queue: GuildQueue, current: Track, by: string | undefined): void {
     queue.lastSkip = { track: current, by };
+    const playedMs = queue.playingSince === undefined ? 0 : this.clock() - queue.playingSince;
+    this.tell((observer) => observer.skipped?.(guildId, current, playedMs));
     if (queue.playingSince === undefined) {
       // Still being opened: it leaves the queue now, and startCurrent moves on when the opening ends.
       queue.tracks.shift();
@@ -288,12 +377,27 @@ export class MusicService {
     const index = this.indexOf(queue, id);
     const track = queue.tracks[index]!;
     if (index === 0) {
-      if (queue.skipping !== track) this.leave(queue, track, request.by);
+      if (queue.skipping !== track) this.leave(guildId, queue, track, request.by);
       return { track, wasPlaying: true };
     }
     queue.tracks.splice(index, 1);
     this.discard(track);
+    this.tell((observer) => observer.changed?.(guildId));
     return { track, wasPlaying: false };
+  }
+
+  /** Takes the DJ's own picks that haven't started out of the queue (it was told something else, or to stop). Returns how many. */
+  dropPicks(guildId: string): number {
+    const queue = this.queues.get(guildId);
+    if (!queue) return 0;
+    let dropped = 0;
+    for (let index = queue.tracks.length - 1; index >= 1; index--) {
+      if (!queue.tracks[index]!.dj) continue;
+      this.discard(queue.tracks.splice(index, 1)[0]!);
+      dropped++;
+    }
+    if (dropped > 0) this.tell((observer) => observer.changed?.(guildId));
+    return dropped;
   }
 
   /** Puts the songs still to come in a random order. Returns them in their new order. */
@@ -319,6 +423,7 @@ export class MusicService {
     this.clearedAt.set(guildId, request.requestedAt ?? this.clock());
     const cleared = queue ? queue.tracks.splice(1) : [];
     for (const track of cleared) this.discard(track);
+    this.tell((observer) => observer.changed?.(guildId));
     return cleared.length;
   }
 
@@ -370,12 +475,56 @@ export class MusicService {
     const playing = queue !== undefined && queue.tracks.length > 0;
     if (!playing && !this.adding.has(guildId)) throw new MusicError('There is no song playing.');
     this.clearedAt.set(guildId, request.requestedAt ?? this.clock());
+    // Counted first: a DJ takes its own songs out when it is told (they were stopped all the same).
+    const cleared = playing ? queue.tracks.length : 0;
+    // Before anything else is done: whatever was keeping the music going (a DJ) stops doing so.
+    this.tell((observer) => observer.stopped?.(guildId));
     if (!playing) return 0;
-    const cleared = queue.tracks.length;
     this.dispose(guildId, queue);
     queue.output.stop();
     this.host.queueFinished(guildId);
     return cleared;
+  }
+
+  /** Has `observer` told what happens to the music from now on. Returns how to stop that. */
+  observe(observer: MusicObserver): () => void {
+    this.observers.add(observer);
+    return () => void this.observers.delete(observer);
+  }
+
+  /**
+   * Says whether something is adding songs by itself in this guild (DJ mode). While it is, the
+   * queue running out is not the end of the music, so the bot doesn't leave the call over it. Turned
+   * off with nothing playing, the music is over after all.
+   */
+  keepGoing(guildId: string, on: boolean): void {
+    if (on) {
+      this.keptGoing.add(guildId);
+      return;
+    }
+    if (!this.keptGoing.delete(guildId)) return;
+    const queue = this.queues.get(guildId);
+    if ((!queue || queue.tracks.length === 0) && !this.adding.has(guildId)) this.host.queueFinished(guildId);
+  }
+
+  /** Adds to what the situation note says about the music (see describe): `note` returns a few words, or nothing. */
+  alsoDescribe(note: (guildId: string) => string | undefined): void {
+    this.notes.push(note);
+  }
+
+  private tell(what: (observer: MusicObserver) => void): void {
+    for (const observer of this.observers) {
+      try {
+        what(observer);
+      } catch (error) {
+        this.logger.warn(`Something watching the music failed: ${describeError(error)}`);
+      }
+    }
+  }
+
+  /** The queue has run out. Unless something will add to it by itself (see keepGoing), the music is over. */
+  private ranOut(guildId: string): void {
+    if (!this.keptGoing.has(guildId)) this.host.queueFinished(guildId);
   }
 
   status(guildId: string): MusicStatus {
@@ -391,7 +540,8 @@ export class MusicService {
   describe(guildId: string): string {
     const { state, current, upcoming } = this.status(guildId);
     const volume = this.volume(guildId);
-    const loudness = volume === DEFAULT_VOLUME ? '' : `; volume ${volume}%`;
+    const more = this.notes.map((note) => note(guildId)).filter((note) => note !== undefined && note.length > 0);
+    const loudness = [...(volume === DEFAULT_VOLUME ? [] : [`volume ${volume}%`]), ...more].map((part) => `; ${part}`).join('');
     if (!current) return `nothing playing${loudness}`;
     const listed = upcoming.slice(0, DESCRIBED_SONGS).map((track, index) => `${index + 1}. ${labelled(track)}`);
     if (upcoming.length > DESCRIBED_SONGS) listed.push(`and ${upcoming.length - DESCRIBED_SONGS} more`);
@@ -406,6 +556,7 @@ export class MusicService {
     // The next call starts afresh.
     this.clearedAt.delete(guildId);
     this.lastId.delete(guildId);
+    this.keptGoing.delete(guildId);
   }
 
   private createQueue(guildId: string, output: MusicOutput): GuildQueue {
@@ -437,10 +588,12 @@ export class MusicService {
     queue.playingSince = undefined;
     queue.currentSince = this.clock();
     if (queue.tracks.length > 0) {
+      this.tell((observer) => observer.changed?.(guildId));
       if (!queue.starting) await this.startCurrent(guildId, queue);
     } else {
       this.dispose(guildId, queue);
-      this.host.queueFinished(guildId);
+      this.ranOut(guildId);
+      this.tell((observer) => observer.changed?.(guildId));
     }
   }
 
@@ -463,6 +616,7 @@ export class MusicService {
           }
           queue.output.play(stream);
           queue.playingSince = this.clock();
+          this.tell((observer) => observer.started?.(guildId, track));
           return;
         } catch (error) {
           this.logger.warn(`Could not open "${track.title}" (${track.url}): ${describeError(error)}`);
@@ -471,11 +625,13 @@ export class MusicService {
             queue.currentSince = this.clock();
             this.discard(track);
           }
+          this.tell((observer) => observer.changed?.(guildId));
         }
       }
       if (this.queues.get(guildId) === queue && queue.tracks.length === 0) {
         this.dispose(guildId, queue);
-        this.host.queueFinished(guildId);
+        this.ranOut(guildId);
+        this.tell((observer) => observer.changed?.(guildId));
       }
     } finally {
       queue.starting = false;

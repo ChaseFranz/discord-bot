@@ -1,6 +1,6 @@
 # Queue control and DJ mode: one-pager
 
-Status: plan agreed on 2026-12-12. Part 1 (queue and volume control) is built. Part 2 (DJ mode) is not built yet.
+Status: plan agreed on 2026-12-12. Part 1 (queue and volume control) is on main. Of Part 2 (DJ mode), turning it on and off, its own picks and steering (D1, D4, D5, D6) are built on `feature/dj-mode`. Transitions, the DJ's voice and fair order (D2, D3, D7, D8, D9) are not built yet.
 
 ## Why
 
@@ -138,11 +138,23 @@ DJ mode is Nimbus wearing an extra hat. It's the same Nimbus with the same voice
 
 ## Phases
 
-1. **Queue and volume control** on main: Q1 to Q8. Small and independent.
-2. **Transitions** on the feature branch: D2. Audio work only, no AI.
-3. **DJ voice** on the feature branch: D1, D3, D8, D9.
-4. **DJ picks and fair order** on the feature branch: D4, D5, D6, D7.
-5. Try it in real calls, tune, then merge to main with DJ mode off by default.
+1. **Queue and volume control** on main: Q1 to Q8. Small and independent. Done.
+2. **DJ picks** on the feature branch: D1, D4, D5, D6. Done. This was moved ahead of transitions and voice: in the first real call with Part 1, the music running out was what people missed first.
+3. **Transitions** on the feature branch: D2. Audio work only, no AI.
+4. **DJ voice** on the feature branch: D3, D8, D9.
+5. **Fair order** on the feature branch: D7.
+6. Try it in real calls, tune, then merge to main with DJ mode off by default.
+
+## DJ picks: how it was built
+
+- **Turning it on.** By voice ("you're the DJ", "keep the music going"), or with `/dj on`. Asking for music without naming a song or an artist ("play some 90s punk", "something chill") also turns it on, with what was asked for as its direction, because that leaves the choosing to Nimbus. A named song, an artist, a number of songs or one song of a kind ("a punk song") is an ordinary request and leaves DJ mode as it is. Nimbus says that it will keep the music going until told to stop. On AWS, when no music helper is running, it doesn't turn on and says why.
+- **Turning it off.** "Stop DJing", `/dj off`, or stopping the music: "stop" means no more music. Clearing the queue leaves it on. It also ends with the call.
+- **When it adds a song.** The queue tells the DJ whenever a song is added, finishes, is skipped or is removed. If fewer than two songs are left then, counting the one playing, it adds one. There is no timer.
+- **What it picks.** One short request to the model that talks in calls, with the direction, what has played in the call (who asked for each song, which were its own picks, and which were skipped), what is playing and what is queued. The model answers with five songs. They are tried in a random order, and the first that can be found and hasn't been played in the call is queued. The order is random because the model gives the same first choice every time for the same situation.
+- **People first.** A person's request goes ahead of every pick that hasn't started, and never waits for a song the DJ is still looking up. A pick of the same song gives way to the request. A new direction takes the waiting pick out, and the next is chosen for the new direction.
+- **When it can't add a song.** It tries again after 15 seconds, then waits twice as long each time up to 5 minutes, and turns itself off after 8 tries in a row. Meanwhile Nimbus knows the reason and can say it when asked. It turns itself off at once when today's budget is used up.
+- **Cost.** One request per pick, measured at about 650 tokens in and 75 out and just under a second: about a hundredth of a cent at the prices in `src/usage/pricing.ts`. Each pick is also one more song for the music helper to fetch.
+- **Not tried in a real call yet.** Everything above was checked with tests and with the real model on made-up calls. How well the picks suit a room, above all after a skip, needs real calls to tune.
 
 ## Open questions
 

@@ -86,6 +86,7 @@ export async function startApp(config: AppConfig, logger: Logger, clock: Clock =
     calls: new GatewayCallInfo(bot.client, call.music),
     voice: call.voice,
     music: call.music,
+    dj: call.dj,
     commands: () => commands,
     mentionChat: true,
   };

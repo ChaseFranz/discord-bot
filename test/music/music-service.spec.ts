@@ -122,6 +122,13 @@ describe('MusicService', () => {
     await expect(music.play('g', 'vc', 'nothing')).rejects.toThrow('No results');
   });
 
+  it('says why no song can be fetched right now, when its source knows of a reason', async () => {
+    expect(await music.blocker()).toBeUndefined();
+    const host: MusicHost = { ensureOutput: async () => output, currentOutput: () => output, queueFinished: () => undefined };
+    const helped = new MusicService(host, { resolve: source.resolve, open: source.open, blocker: async () => 'Nobody is running a music helper.' }, silentLogger());
+    expect(await helped.blocker()).toBe('Nobody is running a music helper.');
+  });
+
   describe('with a source that prepares tracks ahead of playing them', () => {
     let discarded: string[];
     let joinFails: boolean;
@@ -412,6 +419,8 @@ describe('MusicService, changing the queue', () => {
   let inCall: boolean;
   let finished: string[];
   let discarded: string[];
+  /** The voice channels it was asked to join (or make sure it is in). */
+  let joined: string[];
   let music: MusicService;
   /** What the shuffle draws, in turn. */
   let randoms: number[];
@@ -430,7 +439,10 @@ describe('MusicService, changing the queue', () => {
       discard: async (track) => void discarded.push(track.title),
     };
     const host: MusicHost = {
-      ensureOutput: async () => output,
+      ensureOutput: async (_guildId, voiceChannelId) => {
+        joined.push(voiceChannelId);
+        return output;
+      },
       currentOutput: () => (inCall ? output : undefined),
       queueFinished: (guildId) => finished.push(guildId),
     };
@@ -443,6 +455,7 @@ describe('MusicService, changing the queue', () => {
     inCall = true;
     finished = [];
     discarded = [];
+    joined = [];
     randoms = [];
     finding = undefined;
     opening = undefined;
@@ -773,5 +786,244 @@ describe('MusicService, changing the queue', () => {
     expect((await music.play('g', 'vc', 'c')).track.id).toBe(3);
     music.detach('g');
     expect((await music.play('g', 'vc', 'd')).track.id).toBe(1);
+  });
+
+  describe('with a DJ adding songs of its own', () => {
+    /** The queue, the DJ's picks marked: "a b x* y*". */
+    const marked = () => {
+      const { current, upcoming } = music.status('g');
+      return [current, ...upcoming].map((track) => `${track?.title.replace('Song ', '')}${track?.dj ? '*' : ''}`).join(' ');
+    };
+
+    it("queues the DJ's picks last and marks them, in the call the bot is in", async () => {
+      await queued('a');
+      expect(await music.addPick('g', 'x')).toMatchObject({ position: 1, alreadyQueued: false, track: { title: 'Song x', dj: true } });
+      await music.addPick('g', 'y');
+      expect(marked()).toBe('a x* y*');
+      expect(music.status('g').upcoming[0]!.requestedBy).toBeUndefined();
+      expect(music.describe('g')).toBe('playing "Song a" (id 1, Cara); up next: 1. "Song x" (id 2, your pick as DJ), 2. "Song y" (id 3, your pick as DJ)');
+      // Only the person's request made sure of a channel: a pick never joins one.
+      expect(joined).toEqual(['vc']);
+    });
+
+    it('starts the music with a pick when nothing is playing, and adds none without a call', async () => {
+      expect(await music.addPick('g', 'x')).toMatchObject({ position: 0 });
+      expect(output.played).toEqual(['Song x']);
+      expect(marked()).toBe('x*');
+
+      inCall = false;
+      await expect(music.addPick('g', 'y')).rejects.toThrow("I'm not in a voice channel.");
+      expect(joined).toEqual([]);
+      await flush();
+      expect(discarded).toContain('Song y');
+    });
+
+    it("doesn't make what people ask for wait while a pick is being found, though a pick waits for what was asked before it", async () => {
+      await queued('a');
+      finding = new Map();
+      const pick = music.addPick('g', 'x');
+      // Asked for while the pick is still being looked up, and found first: it is queued at once.
+      const asked = music.play('g', 'vc', 'b', { by: 'Sam' });
+      finding.get('b')!();
+      expect(await asked).toMatchObject({ position: 1 });
+      expect(marked()).toBe('a b');
+      finding.get('x')!();
+      expect(await pick).toMatchObject({ position: 2 });
+      expect(marked()).toBe('a b x*');
+
+      // The other way round: a pick found before a song that was asked for before it waits for that song.
+      const earlier = music.play('g', 'vc', 'c', { by: 'Alex' });
+      let picked = false;
+      const later = music.addPick('g', 'y').then((result) => ((picked = true), result));
+      finding.get('y')!();
+      await flush();
+      expect(picked).toBe(false);
+      finding.get('c')!();
+      await earlier;
+      expect(await later).toMatchObject({ position: 4 });
+      expect(marked()).toBe('a b c x* y*');
+    });
+
+    it("stops with nothing to stop while only a pick is being found: that isn't music anyone asked for", async () => {
+      finding = new Map();
+      const pick = music.addPick('g', 'x');
+      expect(() => music.stop('g')).toThrow('There is no song playing.');
+      // Something that keeps the music going is told off, and with nothing else on its way the music is over.
+      music.keepGoing('g', true);
+      music.keepGoing('g', false);
+      expect(finished).toEqual(['g']);
+      finding.get('x')!();
+      await pick;
+    });
+
+    it("doesn't queue a pick that turns out not to be wanted once it is found", async () => {
+      await queued('a');
+      const found: string[] = [];
+      expect(await music.addPick('g', 'x', (track) => (found.push(track.url), true))).toBeUndefined();
+      expect(found).toEqual(['https://yt/x']);
+      expect(marked()).toBe('a');
+      await flush();
+      expect(discarded).toEqual(['Song x']);
+    });
+
+    it("puts what a person asks for ahead of every pick that hasn't started", async () => {
+      await music.addPick('g', 'x');
+      await music.addPick('g', 'y');
+      await music.addPick('g', 'z');
+      clock.advance(60_000);
+      expect(await music.play('g', 'vc', 'a', { by: 'Sam' })).toMatchObject({ position: 1, alreadyQueued: false });
+      expect(await music.play('g', 'vc', 'b', { by: 'Alex' })).toMatchObject({ position: 2 });
+      // The pick that is playing plays on; the ones waiting wait longer.
+      expect(marked()).toBe('x* a b y* z*');
+      // Another pick still goes last.
+      await music.addPick('g', 'w');
+      expect(marked()).toBe('x* a b y* z* w*');
+    });
+
+    it("gives a person the DJ's waiting pick when they ask for that song", async () => {
+      await queued('a');
+      await music.addPick('g', 'x');
+      await music.addPick('g', 'y');
+      // Asked for like any song, it is theirs: ahead of the picks, and no longer one of them.
+      expect(await music.play('g', 'vc', 'y', { by: 'Sam' })).toMatchObject({ position: 1, alreadyQueued: false, track: { requestedBy: 'Sam' } });
+      expect(marked()).toBe('a y x*');
+      await flush();
+      expect(discarded).toEqual(['Song y']);
+
+      // Asked for next, the pick itself moves up and is theirs from then on.
+      expect(await music.play('g', 'vc', 'x', { by: 'Alex', when: 'next' })).toMatchObject({ position: 1, moved: true });
+      expect(marked()).toBe('a x y');
+      expect(music.status('g').upcoming[0]).toMatchObject({ title: 'Song x', requestedBy: 'Alex' });
+    });
+
+    it('gives them the pick just the same when the DJ added it while they were asking', async () => {
+      await queued('a');
+      const asked = clock();
+      clock.advance(2_000);
+      await music.addPick('g', 'x');
+      await music.addPick('g', 'y');
+      expect(await music.play('g', 'vc', 'y', { by: 'Sam', requestedAt: asked })).toMatchObject({ position: 1, alreadyQueued: false });
+      expect(marked()).toBe('a y x*');
+    });
+
+    it("leaves a song alone that started as the DJ's pick while they asked for it", async () => {
+      const asked = clock();
+      clock.advance(2_000);
+      await music.addPick('g', 'x');
+      expect(await music.play('g', 'vc', 'x', { by: 'Sam', requestedAt: asked })).toMatchObject({ position: 0, alreadyQueued: true, track: { dj: true } });
+      expect(marked()).toBe('x*');
+    });
+
+    it("takes the DJ's waiting picks out, and leaves the one playing and what people asked for", async () => {
+      await music.addPick('g', 'x');
+      await music.play('g', 'vc', 'a', { by: 'Sam' });
+      await music.addPick('g', 'y');
+      await music.addPick('g', 'z');
+      expect(marked()).toBe('x* a y* z*');
+      expect(music.dropPicks('g')).toBe(2);
+      expect(marked()).toBe('x* a');
+      await flush();
+      expect(discarded.sort()).toEqual(['Song y', 'Song z']);
+      expect(music.dropPicks('g')).toBe(0);
+      expect(music.dropPicks('elsewhere')).toBe(0);
+    });
+
+    it('tells whoever is watching what happens to the music', async () => {
+      const events: string[] = [];
+      const stopWatching = music.observe({
+        started: (guildId, track) => events.push(`started ${track.title} in ${guildId}`),
+        skipped: (_guildId, track, playedMs) => events.push(`skipped ${track.title} after ${playedMs} ms`),
+        changed: () => events.push('changed'),
+        stopped: () => events.push('stopped'),
+      });
+      // One that fails doesn't keep the others from being told.
+      music.observe({
+        changed: () => {
+          throw new Error('a broken watcher');
+        },
+      });
+
+      await music.play('g', 'vc', 'a');
+      expect(events).toEqual(['changed', 'started Song a in g']);
+      await music.play('g', 'vc', 'b');
+      await music.play('g', 'vc', 'c');
+      clock.advance(42_000);
+      events.length = 0;
+      music.skip('g');
+      await flush();
+      expect(events).toEqual(['skipped Song a after 42000 ms', 'changed', 'changed', 'started Song b in g']);
+
+      events.length = 0;
+      music.remove('g', 3);
+      expect(events).toEqual(['changed']);
+      // The last song ends: the queue has run out.
+      output.finish();
+      await flush();
+      expect(events).toEqual(['changed', 'changed']);
+
+      await music.play('g', 'vc', 'd');
+      events.length = 0;
+      music.stop('g');
+      expect(events).toEqual(['stopped']);
+
+      stopWatching();
+      await music.play('g', 'vc', 'e');
+      expect(events).toEqual(['stopped']);
+    });
+
+    it("doesn't call the music over when it runs out while something keeps it going", async () => {
+      music.keepGoing('g', true);
+      await queued('a');
+      output.finish();
+      await flush();
+      expect(finished).toEqual([]);
+      // Told otherwise with nothing playing, it is over after all. Told twice, it is over once.
+      music.keepGoing('g', false);
+      expect(finished).toEqual(['g']);
+      music.keepGoing('g', false);
+      expect(finished).toEqual(['g']);
+
+      // With a song playing, nothing is over yet: the music ends when the queue does.
+      music.keepGoing('g', true);
+      await queued('b');
+      music.keepGoing('g', false);
+      expect(finished).toEqual(['g']);
+      output.finish();
+      await flush();
+      expect(finished).toEqual(['g', 'g']);
+    });
+
+    it('still ends the music at once when it is stopped, and keeps nothing going into the next call', async () => {
+      music.keepGoing('g', true);
+      await queued('a');
+      music.stop('g');
+      expect(finished).toEqual(['g']);
+
+      music.detach('g');
+      await queued('b');
+      output.finish();
+      await flush();
+      expect(finished).toEqual(['g', 'g']);
+    });
+
+    it('adds what others have to say to the situation note', async () => {
+      let note: string | undefined = 'DJ mode is on';
+      music.alsoDescribe(() => note);
+      music.alsoDescribe(() => undefined);
+      expect(music.describe('g')).toBe('nothing playing; DJ mode is on');
+      await queued('a');
+      music.setVolume('g', 80);
+      expect(music.describe('g')).toBe('playing "Song a" (id 1, Cara); nothing queued after it; volume 80%; DJ mode is on');
+      note = undefined;
+      expect(music.describe('g')).toBe('playing "Song a" (id 1, Cara); nothing queued after it; volume 80%');
+    });
+
+    it('says whether it is in a call, and joins one when asked', async () => {
+      expect(music.inCall('g')).toBe(true);
+      inCall = false;
+      expect(music.inCall('g')).toBe(false);
+      await music.join('g', 'lounge');
+      expect(joined).toEqual(['lounge']);
+    });
   });
 });

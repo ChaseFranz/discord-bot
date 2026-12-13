@@ -63,6 +63,7 @@ async function main(): Promise<void> {
     calls: new GatewayCallInfo(bot.client, call.music),
     voice: call.voice,
     music: call.music,
+    dj: call.dj,
     musicHelpers: relay?.desk,
     commands: () => commands,
     mentionChat: false,

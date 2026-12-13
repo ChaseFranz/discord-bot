@@ -1,4 +1,5 @@
 import { EmbedBuilder, InteractionContextType, SlashCommandBuilder } from 'discord.js';
+import { DJ_LOW_WATER } from '../../music/dj/DjService.js';
 import { PLAY_WHEN, type MusicService, type PlayWhen } from '../../music/MusicService.js';
 import { MusicError, type Track } from '../../music/types.js';
 import { DEFAULT_VOLUME, MAX_VOLUME, MIN_VOLUME } from '../../music/volume.js';
@@ -94,8 +95,17 @@ export const stopCommand: BotCommand = {
   voice: 'in-call',
   feature: 'music',
   async execute(context, services) {
-    requireVoice(services).music.stop(context.guildId, { requestedAt: context.requestedAt, by: context.displayName });
-    await context.editReply('Stopped the music and cleared the queue.');
+    // Stopping the music ends DJ mode too (see DjService).
+    const djWasOn = services.dj?.status(context.guildId).on === true;
+    try {
+      requireVoice(services).music.stop(context.guildId, { requestedAt: context.requestedAt, by: context.displayName });
+    } catch (error) {
+      // Nothing was playing, but the DJ was about to add something.
+      if (!(error instanceof MusicError) || !services.dj?.turnOff(context.guildId)) throw error;
+      await context.editReply('Nothing was playing. DJ mode is off.');
+      return;
+    }
+    await context.editReply(`Stopped the music and cleared the queue.${djWasOn ? ' DJ mode is off.' : ''}`);
   },
 };
 
@@ -205,6 +215,71 @@ export const volumeCommand: BotCommand = {
   },
 };
 
+export const djCommand: BotCommand = {
+  data: new SlashCommandBuilder()
+    .setName('dj')
+    .setDescription('Has Nimbus keep the music going with songs of its own')
+    .setContexts(InteractionContextType.Guild)
+    .addSubcommand((sub) =>
+      sub
+        .setName('on')
+        .setDescription('Turns DJ mode on, or changes what it plays')
+        .addStringOption((option) => option.setName('vibe').setDescription('What the music should be like, e.g. "90s punk rock" or "calm, it\'s late"').setMaxLength(200)),
+    )
+    .addSubcommand((sub) => sub.setName('off').setDescription('Turns DJ mode off'))
+    .addSubcommand((sub) => sub.setName('show').setDescription('Shows whether DJ mode is on and what it is playing')),
+  usage: '/dj on vibe: 90s punk rock, /dj off, /dj show',
+  voice: 'in-call',
+  feature: 'music',
+  async execute(context, services) {
+    const { music } = requireVoice(services);
+    const dj = services.dj;
+    if (!dj) throw new Error('This command needs DJ mode, which this process does not have.');
+    switch (context.subcommand) {
+      case 'on': {
+        if (!dj.status(context.guildId).on) {
+          // No music can be had right now (nobody is running a music helper): it says so, like /play.
+          const blocker = await music.blocker();
+          if (blocker) {
+            await context.editReply(blocker);
+            return;
+          }
+        }
+        if (!music.inCall(context.guildId)) {
+          // Like /play, it joins whoever asked.
+          const call = await services.calls.voiceChannelOf(context.guildId, context.userId);
+          if (!call) {
+            await context.editReply('You need to be in a voice channel for me to DJ!');
+            return;
+          }
+          await music.join(context.guildId, call.id);
+        }
+        const { was, now, dropped } = dj.turnOn(context.guildId, { direction: context.string('vibe') ?? undefined, by: context.displayName });
+        const vibe = now.direction ? ` Vibe: **${now.direction}**.` : '';
+        if (!was.on) {
+          await context.editReply(`🎧  DJ mode is on.${vibe} I'll add a song whenever fewer than ${DJ_LOW_WATER} are left. Anything you ask for plays before my picks.`);
+        } else if (now.direction !== was.direction) {
+          await context.editReply(`🎧  Got it.${vibe}${dropped > 0 ? " I'm choosing my next pick again." : ''}`);
+        } else {
+          await context.editReply(`🎧  DJ mode is already on.${vibe}`);
+        }
+        return;
+      }
+      case 'off':
+        await context.editReply(dj.turnOff(context.guildId) ? "🎧  DJ mode is off. I won't add more songs; what you queued still plays." : 'DJ mode is already off.');
+        return;
+      default: {
+        const { on, direction } = dj.status(context.guildId);
+        await context.editReply(
+          on
+            ? `🎧  DJ mode is on${direction ? `, vibe: **${direction}**` : ''}. Change it with \`/dj on vibe:\`, or turn it off with \`/dj off\`.`
+            : 'DJ mode is off. Turn it on with `/dj on`, or say "Nimbus, you\'re the DJ".',
+        );
+      }
+    }
+  },
+};
+
 /** The queued song at the place the person gave (1 is next), as /queue show numbers them. */
 function queuedAt(music: MusicService, context: CommandContext, option: string): Track {
   const position = context.integer(option) ?? 0;
@@ -222,11 +297,11 @@ async function showQueue(context: CommandContext, music: MusicService): Promise<
     await context.editReply('There is no song playing.');
     return;
   }
-  const parts = [`🎶 **${state === 'paused' ? 'Paused' : 'Now playing'}:** [${current.title}](${current.url})`];
+  const parts = [`🎶 **${state === 'paused' ? 'Paused' : 'Now playing'}:** [${current.title}](${current.url})${current.dj ? ' · DJ pick' : ''}`];
   if (upcoming.length > 0) {
     const list = upcoming
       .slice(0, QUEUE_DISPLAY_LIMIT)
-      .map((track, index) => `**${index + 1}.** [${track.title}](${track.url})${track.requestedBy ? ` · ${track.requestedBy}` : ''}`)
+      .map((track, index) => `**${index + 1}.** [${track.title}](${track.url})${track.dj ? ' · DJ pick' : track.requestedBy ? ` · ${track.requestedBy}` : ''}`)
       .join('\n');
     parts.push(`\n__Up next:__\n${list}`);
   }

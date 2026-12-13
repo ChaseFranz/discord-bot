@@ -9,6 +9,7 @@ Nimbus is an Alexa-style assistant for your Discord voice calls, powered by Clau
 - **Reminders and timers**, said out loud in the call or posted as a mention ("Nimbus, remind us at 9 to start the raid").
 - **Music** from YouTube, by slash command or by voice ("Nimbus, play some lo-fi"). When someone says "Nimbus", the music turns down (12 dB, `MUSIC_DUCKING`; `off` pauses it instead) and stays down while Nimbus listens and answers, then comes back up. Every song is played as loud as Nimbus's voice (`MUSIC_LOUDNESS`, -22 LUFS by default; `off` plays songs as they come). As YouTube serves them, a pop song is often 15 dB louder than the voice and solo piano about level with it, so each is evened out as it plays. Songs are sent at the voice channel's own bitrate setting (64 kbps unless the server changed it; up to 384 kbps on boosted servers), so raising a channel's bitrate in Discord raises the music's quality too. On AWS, where YouTube won't serve the bot, a small [music helper](helper/README.md) that someone runs on their own computer fetches it.
 - **Queue and volume control**, by voice or slash command. "Nimbus, play Thunderstruck next", "put that on instead", "move the Queen one up", "take that one off", "shuffle the queue", "clear the queue but keep this song", "turn the music down a bit", "20% quieter". Anyone in the call can change the queue, whoever asked for the songs. The volume is for everyone in the call: 100% is the normal level, 50% sounds about half as loud and 200% about twice as loud, and it goes from 10% to 200%. Music that is turned up is held just under full scale instead of distorting, and it never gets louder than usual while Nimbus is talking over it. The volume goes back to 100% when the call ends.
+- **DJ mode** (a first version): ask Nimbus to DJ ("Nimbus, you're the DJ", "keep the music going"), or just ask for music without naming a song or an artist ("play some 90s punk", "something chill"), and it keeps the music going by itself. Whenever fewer than two songs are left it adds one of its own, chosen to fit what has been playing and what people asked for, and it doesn't play a song twice in a call. Anything a person asks for plays before its picks. Steer it by saying what you want ("something calmer", "more like this one"), and turn it off with "stop DJing" or by stopping the music. It is off until someone asks. Each pick is one short request to the model that talks in calls, a fraction of a cent. Blended transitions and a few words between songs are planned, not built: see the [plan](docs/plans/queue-control-and-dj-mode.md).
 - **Web search** for anything recent (news, scores, prices, weather).
 - **Privacy and cost controls**: everyone chooses what gets transcribed with `/privacy`, and a daily spending cap (default $5) with `/usage` keeps the bill predictable.
 
@@ -169,6 +170,7 @@ npm run smoke -- --aws        # AWS only
 | `/queue move from: to:` `/queue remove position:` | Moves or removes a queued song, by its place in `/queue show`. `to: 1` plays it next. |
 | `/queue shuffle` `/queue clear` | Mixes up the queued songs, or empties the queue. The current song plays on. |
 | `/volume percent:` | Sets how loud the music is for everyone in the call: 10 to 200, where 100 is normal. Without an option, shows it. Back to 100 when the call ends. |
+| `/dj on vibe:` `/dj off` `/dj show` | DJ mode: Nimbus adds a song of its own whenever fewer than two are left, so the music doesn't run out. `vibe:` says what it should play ("90s punk rock"); a new one changes course. What people ask for always plays before its picks. `/stop` turns it off too. On AWS, Nimbus has to be in the call already (`/join` or `/play` bring it in). |
 | `/musichelper` | On AWS: shows who is running a [music helper](helper/README.md) and gives you the line that sets up your own, with your code in it. Shown only to you. |
 | `/help` | Lists commands. |
 
@@ -348,6 +350,8 @@ src/
   voice/                 voice sessions, audio capture, speech queue, wake word, and the turn-taking
                          that decides when to answer, start over, wait, pause or stop
   music/                 queue service + YouTube source
+    dj/                  DJ mode: when a song of its own is added, and the picker that asks Claude
+                         which one
     relay/               music helpers: registrations, song requests, the address helpers talk to,
                          and the track source that plays what they upload
   discord/               client, command dispatch (Gateway and HTTPS), slash commands, @mention chat

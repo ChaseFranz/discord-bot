@@ -3,6 +3,8 @@ import { createMusicToolProvider } from '../assistant/tools/musicTools.js';
 import { createVoiceToolProvider } from '../assistant/tools/voiceTools.js';
 import type { DiscordBot } from '../discord/DiscordBot.js';
 import { describeError } from '../logging/logger.js';
+import { ClaudeSongPicker } from '../music/dj/ClaudeSongPicker.js';
+import { DjService, type Dj } from '../music/dj/DjService.js';
 import { MusicService } from '../music/MusicService.js';
 import type { MusicRelay } from '../music/relay/HelperDesk.js';
 import { HelperTrackSource } from '../music/relay/HelperTrackSource.js';
@@ -27,6 +29,8 @@ import { watchForStalls } from './stallWatch.js';
 export interface CallStack {
   voice: VoiceSessionManager;
   music: MusicService;
+  /** DJ mode: Nimbus adding songs of its own to keep the music going. */
+  dj: Dj;
   assistant: Assistant;
   conversation: VoiceConversationService;
   recapper: CallRecapper;
@@ -105,9 +109,17 @@ export async function buildCallStack(core: Core, bot: DiscordBot, alarm: Reminde
   }
   if (!config.claude.voice.thinking) logger.info('Claude answers in calls without thinking first (CLAUDE_VOICE_THINKING=false).');
   const music = new MusicService(voice, tracks, logger);
+  const dj = new DjService({
+    music,
+    // The model that talks in calls picks the songs too.
+    picker: new ClaudeSongPicker({ messages: core.claude.beta.messages, usage, route: config.claude.voice, assistantName: config.assistant.name, logger }),
+    budget: usage,
+    logger,
+    schedule: systemSchedule,
+  });
 
   const assistant = core.assistant([
-    createMusicToolProvider(music, { enabled: config.music.enabled }),
+    createMusicToolProvider(music, { enabled: config.music.enabled, dj }),
     createVoiceToolProvider(voice),
     createReminderToolProvider({ reminders: storage.reminders, alarm, clock, timeZone: config.assistant.timeZone }),
   ]);
@@ -135,6 +147,7 @@ export async function buildCallStack(core: Core, bot: DiscordBot, alarm: Reminde
   // For as long as the process runs (its timer doesn't keep it alive).
   watchForStalls({ logger, inCall: () => voice.all().length > 0 });
   voice.onSessionEnded((guild) => {
+    dj.sessionEnded(guild);
     music.detach(guild);
     conversation.sessionEnded(guild);
   });
@@ -164,5 +177,5 @@ export async function buildCallStack(core: Core, bot: DiscordBot, alarm: Reminde
     if (level === 'off') voice.get(guild)?.cancelCapture(userId);
   });
 
-  return { voice, music, assistant, conversation, recapper };
+  return { voice, music, dj, assistant, conversation, recapper };
 }
