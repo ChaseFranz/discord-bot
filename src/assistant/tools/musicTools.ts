@@ -214,7 +214,7 @@ export function createMusicToolProvider(music: MusicService, options: { enabled:
           'with play_music as usual. Turn it on when someone asks you to DJ, to take over the music, or to keep it ' +
           'going ("you\'re the DJ", "keep the music going", "don\'t let the music run out"). Turn it on as well when ' +
           'they ask for music and leave the choosing to you, naming no song and no artist ("play some music", "put ' +
-          'on something upbeat", "some 80s music", "the big hits from 2010", "surprise me"): what they asked for is ' +
+          'on some 80s music", "something chill", "the big hits from 2010", "surprise me"): what they asked for is ' +
           'the direction, and you don\'t call play_music for it. A request that names a song or an artist, or asks ' +
           'for a number of songs, is not that, and neither is a request for one song of some kind: "two more like ' +
           'this", "an 80s song" and "play a chill song" are all for play_music, with a song you choose yourself ' +
