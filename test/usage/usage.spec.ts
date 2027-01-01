@@ -16,6 +16,8 @@ describe('pricing', () => {
   const prices = new PriceBook({ pollyEngine: 'generative' });
 
   it('prices Claude models, including dated ids and Haiku long prompts', () => {
+    expect(prices.claudeRates('claude-opus-5-6', 10_000)).toEqual({ input: 4, output: 20, cacheWrite5m: 5, cacheWrite1h: 8, cacheRead: 0.2 });
+    expect(prices.claudeRates('claude-sonnet-5-6', 10_000)).toEqual({ input: 2, output: 10, cacheWrite5m: 2.5, cacheWrite1h: 4, cacheRead: 0.1 });
     expect(prices.claudeRates('claude-opus-5-5', 10_000)).toEqual({ input: 4, output: 20, cacheWrite5m: 5, cacheWrite1h: 8, cacheRead: 0.2 });
     expect(prices.claudeRates('claude-opus-5-5-20261101', 10_000).input).toBe(4);
     expect(prices.claudeRates('claude-opus-5', 10_000).input).toBe(5);

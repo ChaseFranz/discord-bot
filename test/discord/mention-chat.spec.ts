@@ -82,7 +82,7 @@ describe('MentionChat', () => {
     sent = [];
     fetched = [];
     paused = false;
-    reply = { text: 'Hello Alice!', silent: false, outcome: 'answered', sources: [], model: 'claude-opus-5-5' };
+    reply = { text: 'Hello Alice!', silent: false, outcome: 'answered', sources: [], model: 'claude-opus-5-6' };
     chat = new MentionChat(services(), {
       guildId: 'g',
       botUserId: () => BOT,

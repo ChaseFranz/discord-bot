@@ -34,11 +34,13 @@ const rates = (input: number, output: number, cacheWrite5m: number, cacheWrite1h
 });
 
 const CLAUDE_PRICES: Record<string, ModelPricing> = {
+  'claude-opus-5-6': { standard: rates(4, 20, 5, 8, 0.2) },
   'claude-opus-5-5': { standard: rates(4, 20, 5, 8, 0.2) },
   'claude-haiku-5-5': {
     standard: rates(0.1, 0.5, 0.125, 0.2, 0.01),
     longPrompt: { aboveTokens: 100_000, rates: rates(0.5, 2.5, 0.625, 1, 0.05) },
   },
+  'claude-sonnet-5-6': { standard: rates(2, 10, 2.5, 4, 0.1) },
   'claude-sonnet-5-5': { standard: rates(2, 10, 2.5, 4, 0.1) },
   'claude-opus-5': { standard: rates(5, 25, 6.25, 10, 0.5) },
   'claude-fable-5-2': { standard: rates(8, 40, 10, 16, 0.2) },
