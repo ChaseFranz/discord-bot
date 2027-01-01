@@ -2,7 +2,7 @@
 
 Nimbus is an Alexa-style assistant for your Discord voice calls, powered by Claude. It sits in a voice channel, follows the conversation, and answers whoever says its name ("Nimbus, …"). In a call it talks with the group, not to one person at a time: it can answer two people in one breath, take a correction mid-sentence, and keep out of it when people are talking to each other. You can also type to it with `/chat` or by @mentioning it. That typed thread is your own, and what you asked it in calls is kept there too.
 
-- **Claude** handles the thinking: Claude Opus 5.5 for typed replies, Claude Haiku 5.5 for spoken replies, which need to be fast. Both can be changed in `.env`. It's reached through **Claude Platform on AWS**, so requests use your AWS credentials and show up on your AWS bill.
+- **Claude** handles the thinking: Claude Opus 5.6 for typed replies, Claude Haiku 5.5 for spoken replies, which need to be fast. Both can be changed in `.env`. It's reached through **Claude Platform on AWS**, so requests use your AWS credentials and show up on your AWS bill.
 - **AWS Transcribe** turns speech into text (streamed while people are still talking), and **AWS Polly** speaks the replies as Claude writes them, through one stream per reply so the sentences flow into one another like speech.
 - **Conversations feel natural**: after Nimbus answers, anyone can keep talking to it for a few seconds without saying its name. Talk over its answer and it pauses to hear you. "Nimbus, stop" cuts it off instantly.
 - An **MCP memory server** gives Claude tools to search and read past voice conversations, short recaps of past calls, and each person's own history. Old context is fetched when it's needed instead of always being stuffed into the prompt.
@@ -198,7 +198,7 @@ These can be tuned in `.env` (on AWS, through the `BOT_SETTINGS` variable; see "
 | `VOICE_BARGE_IN_MS` | `1000` | How much you must say over a reply before it pauses. Shorter remarks ("yeah", a laugh) don't pause it: it finishes, then answers them if they need it. Saying its name always gets its attention. |
 | `VOICE_ACKNOWLEDGE` | `true` | Say "one sec" to someone who asks while a reply to someone else is playing. |
 | `VOICE_SAVE_TO_THREADS` | `true` | Keep what each person asked in a call, and the reply, in their own typed thread. |
-| `CLAUDE_VOICE_THINKING` | `true` | `false` has Claude answer in calls without thinking first: it starts speaking sooner, but may judge less well when to stay quiet or use a tool. Needs `CLAUDE_VOICE_EFFORT` at `high` or below, and a voice model that allows it (Haiku does; Opus 5.5 always thinks). |
+| `CLAUDE_VOICE_THINKING` | `true` | `false` has Claude answer in calls without thinking first: it starts speaking sooner, but may judge less well when to stay quiet or use a tool. Needs `CLAUDE_VOICE_EFFORT` at `high` or below, and a voice model that allows it (Haiku does; Opus 5.6 always thinks). |
 
 ### Reminders and timers
 
@@ -212,7 +212,7 @@ Reminders are stored in the database, so they survive restarts. **Running on you
 
 You pay each provider directly. Rough guide:
 
-- **Claude**: Opus 5.5 is $4 / $20 per million input/output tokens and Haiku 5.5 is $0.10 / $0.50 (prompts up to 100K tokens), with cache reads far cheaper than fresh input. Web search is $10 per 1,000 searches, capped at 5 per text turn and 2 per spoken turn. Turn it off with `WEB_SEARCH_ENABLED=false`. Through Claude Platform on AWS these same rates appear on your AWS bill, metered as Claude Consumption Units ($0.01 each). Call recaps use Haiku and cost a fraction of a cent each.
+- **Claude**: Opus 5.6 is $4 / $20 per million input/output tokens and Haiku 5.5 is $0.10 / $0.50 (prompts up to 100K tokens), with cache reads far cheaper than fresh input. Web search is $10 per 1,000 searches, capped at 5 per text turn and 2 per spoken turn. Turn it off with `WEB_SEARCH_ENABLED=false`. Through Claude Platform on AWS these same rates appear on your AWS bill, metered as Claude Consumption Units ($0.01 each). Call recaps use Haiku and cost a fraction of a cent each.
 - **AWS Transcribe streaming**: $0.0001667 per second of audio ($0.01 a minute) in us-east-1, with no per-request minimum. Every utterance in a listening channel is transcribed, because that's what builds the group memory; sounds under 0.4 s are ignored.
 - **AWS Polly**: billed per character spoken: $30 per million characters for generative voices, $16 neural, $4 standard.
 

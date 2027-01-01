@@ -30,7 +30,7 @@ function message(content: unknown[], stopReason: BetaMessage['stop_reason'], ext
     id: `msg_${Math.random().toString(36).slice(2)}`,
     type: 'message',
     role: 'assistant',
-    model: 'claude-opus-5-5',
+    model: 'claude-opus-5-6',
     content,
     stop_reason: stopReason,
     stop_sequence: null,
@@ -100,7 +100,7 @@ class FakeMessages implements MessagesApi {
 }
 
 const routes: Record<'text' | 'voice', AssistantRoute> = {
-  text: { model: 'claude-opus-5-5', effort: 'medium', thinking: true, maxTokens: 16_000, requestTimeoutMs: 10_000, webSearchMaxUses: 5 },
+  text: { model: 'claude-opus-5-6', effort: 'medium', thinking: true, maxTokens: 16_000, requestTimeoutMs: 10_000, webSearchMaxUses: 5 },
   voice: { model: 'claude-haiku-5-5', effort: 'low', thinking: true, maxTokens: 8_000, requestTimeoutMs: 10_000, webSearchMaxUses: 2 },
 };
 
@@ -198,7 +198,7 @@ describe('Assistant', () => {
 
     expect(reply).toMatchObject({ text: 'Hi Alice!', silent: false, outcome: 'answered' });
     const request = fake.requests[0]!;
-    expect(request.model).toBe('claude-opus-5-5');
+    expect(request.model).toBe('claude-opus-5-6');
     expect(request.thinking).toEqual({ type: 'adaptive' });
     expect(request.output_config).toEqual({ effort: 'medium' });
     expect(request.cache_control).toEqual({ type: 'ephemeral' });
@@ -311,7 +311,7 @@ describe('Assistant', () => {
       message(
         [
           { type: 'tool_use', id: 'cut', name: 'lookup', input: { query: 'partial' } },
-          { type: 'fallback', from: { model: 'claude-opus-5-5' }, to: { model: 'claude-opus-5' } },
+          { type: 'fallback', from: { model: 'claude-opus-5-6' }, to: { model: 'claude-opus-5' } },
           { type: 'tool_use', id: 'real', name: 'lookup', input: { query: 'japan' } },
         ],
         'tool_use',
@@ -495,7 +495,7 @@ describe('Assistant', () => {
       expect(recorded).toEqual([
         {
           guildId: 'g1',
-          model: 'claude-opus-5-5',
+          model: 'claude-opus-5-6',
           usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 5_000, cacheWrite5mTokens: 200, cacheWrite1hTokens: 100, webSearchRequests: 1 },
         },
       ]);

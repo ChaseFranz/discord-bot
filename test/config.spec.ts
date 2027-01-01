@@ -24,7 +24,7 @@ describe('loadConfig', () => {
 
   it('applies defaults: Opus for text, Haiku for voice, explicit effort levels', () => {
     const config = loadConfig({ ...required });
-    expect(config.claude.chat).toEqual({ model: 'claude-opus-5-5', effort: 'medium', thinking: true });
+    expect(config.claude.chat).toEqual({ model: 'claude-opus-5-6', effort: 'medium', thinking: true });
     expect(config.claude.voice).toEqual({ model: 'claude-haiku-5-5', effort: 'low', thinking: true });
     expect(config.claude.webSearchEnabled).toBe(true);
     expect(config.assistant.name).toBe('Nimbus');
@@ -49,7 +49,7 @@ describe('loadConfig', () => {
 
   it('treats blank values as unset', () => {
     const config = loadConfig({ ...required, CLAUDE_CHAT_MODEL: '   ', MEMORY_RETENTION_DAYS: '', YT_DLP_PATH: ' ' });
-    expect(config.claude.chat.model).toBe('claude-opus-5-5');
+    expect(config.claude.chat.model).toBe('claude-opus-5-6');
     expect(config.storage.retentionDays).toBe(30);
     expect(config.music.ytDlpPath).toBe('yt-dlp');
   });

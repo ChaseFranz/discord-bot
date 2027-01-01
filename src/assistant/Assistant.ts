@@ -192,8 +192,10 @@ export interface CallTurnReply extends AssistantReply {
 /** Server-side refusal fallback; documented for these models (Claude Haiku 5.5 has none). */
 const SERVER_FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 const MODELS_WITH_SERVER_FALLBACK = new Set([
+  'claude-opus-5-6',
   'claude-opus-5-5',
   'claude-opus-5',
+  'claude-sonnet-5-6',
   'claude-sonnet-5-5',
   'claude-fable-5-2',
   'claude-fable-5-1',

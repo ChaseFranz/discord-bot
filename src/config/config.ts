@@ -70,7 +70,7 @@ const envSchema = z.object({
     .startsWith(WORKSPACE_ID_PREFIX, `must be a Claude Platform on AWS workspace ID (it starts with "${WORKSPACE_ID_PREFIX}")`)
     .optional(),
   CLAUDE_AWS_REGION: z.string().optional(),
-  CLAUDE_CHAT_MODEL: z.string().default('claude-opus-5-5'),
+  CLAUDE_CHAT_MODEL: z.string().default('claude-opus-5-6'),
   CLAUDE_VOICE_MODEL: z.string().default('claude-haiku-5-5'),
   CLAUDE_CHAT_EFFORT: z.enum(EFFORT_LEVELS).default('medium'),
   CLAUDE_VOICE_EFFORT: z.enum(EFFORT_LEVELS).default('low'),
